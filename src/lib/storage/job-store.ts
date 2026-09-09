@@ -47,7 +47,18 @@ export async function saveJob(record: Omit<JobRecord, "createdAt"> & { createdAt
     job.content
   );
 
-  await fs.writeFile(safeJoin(jobsDir, `${job.id}.md`), markdown, "utf8");
+  // Atomic write. A progress save fires on every chunk while the client polls this same file, and
+  // a plain writeFile truncates first - a poll landing in that window read a torn record. Write to
+  // a unique temp file, then rename (atomic on the same filesystem) so readers see whole records.
+  const jobPath = safeJoin(jobsDir, `${job.id}.md`);
+  const temporaryPath = `${jobPath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    await fs.writeFile(temporaryPath, markdown, "utf8");
+    await fs.rename(temporaryPath, jobPath);
+  } catch (error) {
+    await fs.rm(temporaryPath, { force: true });
+    throw error;
+  }
   return job;
 }
 

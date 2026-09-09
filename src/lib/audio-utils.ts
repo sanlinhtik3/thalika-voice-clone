@@ -432,9 +432,15 @@ const MAX_EDGE_SILENCE_SCAN_MILLISECONDS = 500;
 const SILENCE_THRESHOLD_RATIO = 0.015;
 // Always keep this much audio around the voiced region so a soft onset/tail is never clipped.
 const SILENCE_GUARD_MILLISECONDS = 25;
-// Chunk leveling is deliberately narrow. It removes obvious per-take volume jumps without
-// flattening intentional expression or lifting a noisy take aggressively.
-const CHUNK_LEVEL_MAX_ADJUSTMENT_DB = 3;
+// Chunk leveling budget, measured rather than guessed: a two-chunk Burmese take already drifted
+// 3.31 dB between segments, so the old +/-3 dB clamp was fully consumed by a single boundary and a
+// longer script would still audibly change loudness segment to segment. +/-6 dB covers a 12 dB
+// spread while staying far short of flattening intentional expression, and the peak-safe cap below
+// still prevents any chunk from being lifted into clipping.
+const CHUNK_LEVEL_MAX_ADJUSTMENT_DB = 6;
+// A chunk that is mostly silence has no reliable speech level; lifting it just raises its noise
+// floor, so leave it alone rather than matching it to the median.
+const CHUNK_LEVEL_MIN_ACTIVE_RATIO = 0.2;
 
 export interface PcmChunkMetrics {
   durationSeconds: number;
@@ -604,6 +610,10 @@ export async function matchPcm24ChunkLoudness(filePaths: string[]) {
   for (const [index, buffer] of buffers.entries()) {
     const metric = metrics[index];
     if (!Number.isFinite(metric.activeRmsDbfs) || !Number.isFinite(metric.peakDbfs)) {
+      adjustments.push(0);
+      continue;
+    }
+    if (metric.activeRatio < CHUNK_LEVEL_MIN_ACTIVE_RATIO) {
       adjustments.push(0);
       continue;
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpenText, CheckCircle2, Clock3, Download, ExternalLink, Gamepad2, Pause, Play, Save, Star, Trash2, Volume2, X } from "lucide-react";
+import { BookOpenText, CheckCircle2, Clock3, Download, ExternalLink, Gamepad2, Pause, Play, Save, Square, Star, Trash2, Volume2, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { AudiobookChapterMarker, ListeningReview, ProductionMode } from "@/lib/types";
 
@@ -26,7 +26,9 @@ interface HistoryJob {
 interface HistoryPanelProps {
   jobs: HistoryJob[];
   deletingJobId?: string;
+  cancellingJobId?: string;
   onDelete: (job: HistoryJob) => void;
+  onCancel?: (job: HistoryJob) => void;
   onReviewSaved?: () => void;
 }
 
@@ -204,7 +206,7 @@ function HistoryAudioPlayer({
   );
 }
 
-export function HistoryPanel({ jobs, deletingJobId, onDelete, onReviewSaved }: HistoryPanelProps) {
+export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, onDelete, onCancel, onReviewSaved }: HistoryPanelProps) {
   const [reviewJob, setReviewJob] = useState<HistoryJob | undefined>();
   const [review, setReview] = useState({ speakerSimilarity: 4, burmesePronunciation: 4, naturalness: 4, noise: 4, approval: "review_needed" as "approved" | "review_needed", notes: "" });
   const [reviewError, setReviewError] = useState("");
@@ -277,6 +279,18 @@ export function HistoryPanel({ jobs, deletingJobId, onDelete, onReviewSaved }: H
                 {job.audioFile && (
                   <button type="button" onClick={() => openReview(job)} className="inline-flex items-center gap-1 rounded-full border border-studio-border px-2 py-1 text-xs font-semibold text-studio-text">
                     <Star size={13} /> Review
+                  </button>
+                )}
+                {job.status === "generating" && onCancel && (
+                  <button
+                    type="button"
+                    onClick={() => onCancel(job)}
+                    disabled={cancellingJobId === job.id}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-300/60 px-2 py-1 text-xs font-semibold text-amber-700 transition hover:border-amber-400 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`Stop generating ${job.title}`}
+                  >
+                    <Square size={13} />
+                    {cancellingJobId === job.id ? "Stopping" : "Stop"}
                   </button>
                 )}
                 <button

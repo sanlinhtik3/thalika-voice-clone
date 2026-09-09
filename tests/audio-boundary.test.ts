@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import {
   encodePcm24Wav,
+  matchPcm24ChunkLoudness,
+  measurePcm24Chunk,
   mergeWavFiles,
   smoothPcm24ChunkBoundaries,
 } from "../src/lib/audio-utils";
@@ -94,4 +96,63 @@ test("internal chunk boundaries fade speech and compensate existing digital sile
   assert.ok(Math.abs(firstTailSample) < 0.002);
   assert.ok(Math.abs(secondOnsetSample) < 0.002);
   assert.ok(Math.abs(secondSettledSample) > 0.39);
+});
+
+test("chunk leveling closes a drift wider than the old 3 dB clamp", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "thalika-level-"));
+  try {
+    // Same tone, three very different levels: a 9 dB spread, wider than one boundary's worth.
+    const paths = await Promise.all(
+      [1, 0.35, 0.12].map(async (amplitude, index) => {
+        const samples = new Float32Array(48_000);
+        for (let i = 0; i < samples.length; i += 1) {
+          samples[i] = Math.sin((2 * Math.PI * 220 * i) / 48_000) * amplitude;
+        }
+        const filePath = path.join(directory, `level-${index}.wav`);
+        await fs.writeFile(filePath, encodePcm24Wav([samples], 48_000));
+        return filePath;
+      }),
+    );
+
+    const before = await Promise.all(
+      paths.map(async (p) => measurePcm24Chunk(await fs.readFile(p)).activeRmsDbfs),
+    );
+    await matchPcm24ChunkLoudness(paths);
+    const after = await Promise.all(
+      paths.map(async (p) => measurePcm24Chunk(await fs.readFile(p)).activeRmsDbfs),
+    );
+
+    const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+    assert.ok(spread(before) > 15, `fixture should start wide, got ${spread(before).toFixed(2)} dB`);
+    assert.ok(
+      spread(after) < spread(before) - 8,
+      `leveling should close most of the gap: ${spread(before).toFixed(2)} -> ${spread(after).toFixed(2)} dB`,
+    );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a mostly-silent chunk is left alone instead of being lifted into its noise floor", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "thalika-level-quiet-"));
+  try {
+    const loud = new Float32Array(48_000);
+    for (let i = 0; i < loud.length; i += 1) loud[i] = Math.sin((2 * Math.PI * 220 * i) / 48_000) * 0.8;
+    // 5% speech, 95% digital silence — no reliable speech level to match.
+    const sparse = new Float32Array(48_000);
+    for (let i = 0; i < 2_400; i += 1) sparse[i] = Math.sin((2 * Math.PI * 220 * i) / 48_000) * 0.05;
+
+    const paths = await Promise.all(
+      [loud, loud, sparse].map(async (samples, index) => {
+        const filePath = path.join(directory, `quiet-${index}.wav`);
+        await fs.writeFile(filePath, encodePcm24Wav([samples], 48_000));
+        return filePath;
+      }),
+    );
+
+    const adjustments = await matchPcm24ChunkLoudness(paths);
+    assert.equal(adjustments[2], 0, "the sparse chunk must not be gained");
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });

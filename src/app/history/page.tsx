@@ -27,6 +27,7 @@ interface HistoryJob {
 export default function HistoryPage() {
   const [jobs, setJobs] = useState<HistoryJob[]>([]);
   const [deletingJobId, setDeletingJobId] = useState<string | undefined>();
+  const [cancellingJobId, setCancellingJobId] = useState<string | undefined>();
 
   const loadHistory = useCallback(async () => {
     const response = await fetch("/api/history", { cache: "no-store" });
@@ -39,8 +40,10 @@ export default function HistoryPage() {
     void loadHistory();
   }, [loadHistory]);
 
+  const hasGeneratingJob = jobs.some((job) => job.status === "generating");
+
   useEffect(() => {
-    if (!jobs.some((job) => job.status === "generating")) return;
+    if (!hasGeneratingJob) return;
     let timer: number | undefined;
     const stopPolling = () => {
       if (timer !== undefined) window.clearInterval(timer);
@@ -59,7 +62,7 @@ export default function HistoryPage() {
       stopPolling();
       document.removeEventListener("visibilitychange", syncPolling);
     };
-  }, [jobs, loadHistory]);
+  }, [hasGeneratingJob, loadHistory]);
 
   async function deleteHistoryJob(job: HistoryJob) {
     const shouldDelete = window.confirm(
@@ -84,6 +87,21 @@ export default function HistoryPage() {
     }
   }
 
+  async function cancelHistoryJob(job: HistoryJob) {
+    if (!window.confirm("Stop this generation? Any segments already rendered are discarded.")) return;
+    setCancellingJobId(job.id);
+    try {
+      const response = await fetch(`/api/history/${encodeURIComponent(job.id)}/cancel`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "Could not stop this generation");
+      await loadHistory();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not stop this generation");
+    } finally {
+      setCancellingJobId(undefined);
+    }
+  }
+
   return (
     <StudioPageShell
       activeTab="history"
@@ -96,7 +114,14 @@ export default function HistoryPage() {
         </span>
       }
     >
-      <HistoryPanel jobs={jobs} deletingJobId={deletingJobId} onDelete={deleteHistoryJob} onReviewSaved={() => void loadHistory()} />
+      <HistoryPanel
+        jobs={jobs}
+        deletingJobId={deletingJobId}
+        cancellingJobId={cancellingJobId}
+        onDelete={deleteHistoryJob}
+        onCancel={cancelHistoryJob}
+        onReviewSaved={() => void loadHistory()}
+      />
     </StudioPageShell>
   );
 }
