@@ -22,7 +22,7 @@ console.log(`System RAM: ${totalMemoryMb.toFixed(0)} MB total, ${freeMemoryMb.to
 console.log("");
 
 if (filteredProcesses.length === 0) {
-  console.log("No active Thalika / Next.js / Electron processes were detected.");
+  console.log("No active Thalika / Next.js / Electron / local VoxCPM2 processes were detected.");
   console.log("Start the app in another terminal, then run: npm run metrics:memory");
   process.exit(0);
 }

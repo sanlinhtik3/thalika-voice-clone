@@ -10,7 +10,9 @@ function isRuntimeRoot(command) {
     command.includes("next start") ||
     command.includes("node scripts/electron-dev.mjs") ||
     command.includes("node scripts/electron-start.mjs") ||
-    command.includes("Electron electron/main.cjs")
+    command.includes("Electron electron/main.cjs") ||
+    command.includes("scripts/voxcpm-local.sh") ||
+    command.includes("local-server/server.py")
   );
 }
 

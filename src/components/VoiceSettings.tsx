@@ -133,7 +133,13 @@ export function VoiceSettings({
   const [endpoint, setEndpoint] = useState("");
   const [endpointSaving, setEndpointSaving] = useState(false);
   const [endpointNote, setEndpointNote] = useState("");
-  const [localStatus, setLocalStatus] = useState({ configured: false, running: false, reachable: false });
+  const [localStatus, setLocalStatus] = useState<{
+    configured: boolean;
+    running: boolean;
+    reachable: boolean;
+    logTail?: string;
+  }>({ configured: false, running: false, reachable: false });
+  const [startupLog, setStartupLog] = useState("");
 
   const refreshLocalStatus = () =>
     fetch("/api/voxcpm-local", { cache: "no-store" })
@@ -157,9 +163,23 @@ export function VoiceSettings({
     );
   }, [providerHealth]);
 
+  // Poll while starting, but give up after STARTUP_TIMEOUT_MS instead of pulsing "starting..."
+  // forever. A first run downloads the model, so the budget is generous; when it expires the
+  // launcher log is shown rather than leaving the user with no explanation.
   useEffect(() => {
     if (!localStatus.running || localStatus.reachable) return;
+    const STARTUP_TIMEOUT_MS = 10 * 60 * 1000;
+    const startedAt = Date.now();
     const timer = window.setInterval(() => {
+      if (Date.now() - startedAt > STARTUP_TIMEOUT_MS) {
+        window.clearInterval(timer);
+        setEndpointNote("Local VoxCPM2 did not become reachable. See the launcher output below.");
+        void fetch("/api/voxcpm-local", { cache: "no-store" })
+          .then((response) => response.json())
+          .then((data) => setStartupLog(data.logTail || ""))
+          .catch(() => undefined);
+        return;
+      }
       void refreshLocalStatus();
       onRefreshProviderHealth?.();
     }, 2_000);
@@ -193,10 +213,12 @@ export function VoiceSettings({
     setEndpointSaving(true);
     setEndpointNote("");
     try {
+      setStartupLog("");
       const response = await fetch("/api/voxcpm-local", { method: "POST" });
       const data = await response.json();
       if (!response.ok) {
         setEndpointNote(data.error || "Could not start local VoxCPM.");
+        setStartupLog(data.detail || "");
         return;
       }
       await saveEndpoint("http://localhost:7860");
@@ -214,8 +236,9 @@ export function VoiceSettings({
   async function stopLocal() {
     setEndpointSaving(true);
     try {
-      await fetch("/api/voxcpm-local", { method: "DELETE" });
-      setEndpointNote("Local VoxCPM stopped.");
+      const response = await fetch("/api/voxcpm-local", { method: "DELETE" });
+      const data = await response.json().catch(() => ({}));
+      setEndpointNote(data.error || "Local VoxCPM stopped.");
       await refreshLocalStatus();
     } finally {
       setEndpointSaving(false);
@@ -340,10 +363,15 @@ export function VoiceSettings({
                     Local server: {localStatus.reachable ? "running" : localStatus.running ? "starting…" : "stopped"}
                   </span>
                   <button type="button" disabled={endpointSaving || localStatus.reachable || localStatus.running} onClick={() => void startLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Start</button>
-                  <button type="button" disabled={endpointSaving || !localStatus.running} onClick={() => void stopLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Stop</button>
+                  <button type="button" disabled={endpointSaving || !(localStatus.running || localStatus.reachable)} onClick={() => void stopLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Stop</button>
                 </div>
               )}
               {endpointNote && <p className="text-xs leading-5 text-studio-muted">{endpointNote}</p>}
+              {startupLog && (
+                <pre className="studio-control-bg max-h-40 overflow-auto whitespace-pre-wrap rounded-2xl border border-red-300/40 px-3 py-2 text-[11px] leading-4 text-studio-muted">
+                  {startupLog}
+                </pre>
+              )}
             </section>
 
             <div className="flex gap-2">
