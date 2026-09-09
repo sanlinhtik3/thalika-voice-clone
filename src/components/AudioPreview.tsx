@@ -13,6 +13,16 @@ interface AudioPreviewProps {
   result?: AudioResult;
 }
 
+// The job record stores a local ISO timestamp; showing it raw ("2026-09-09T14:07:07+06:30") is
+// noise. Fall back to the raw value if it is ever not parseable.
+function formatCreatedAt(value: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function AudioPreview({ result }: AudioPreviewProps) {
   return (
     <section className="studio-card-bg rounded-[2.2rem] border border-white/10 p-5">
@@ -28,7 +38,7 @@ export function AudioPreview({ result }: AudioPreviewProps) {
           <div className="grid gap-1 text-sm text-studio-muted">
             <span className="break-all text-studio-text">{result.filename}</span>
             <span>Provider: {result.provider}</span>
-            <span>Created: {result.createdAt}</span>
+            <span>Created: {formatCreatedAt(result.createdAt)}</span>
           </div>
           <a
             href={result.audioUrl}

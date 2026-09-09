@@ -4,6 +4,7 @@ import { openSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir, ensureDataDirs, logsDir } from "@/lib/file-utils";
+import { rotateIfLarge } from "@/lib/storage/log-rotation";
 
 export const runtime = "nodejs";
 
@@ -98,6 +99,9 @@ export async function POST() {
   }
 
   await ensureDataDirs();
+  // The launcher streams model-download progress into this file on every start; rotate before
+  // appending so it cannot grow without bound across restarts.
+  await rotateIfLarge(logPath);
   const logFd = openSync(logPath, "a");
   // detached + own process group so Stop can kill the whole tree (sh -> python). Survives app
   // restarts; the pidfile is the only handle. Trusts the pidfile — a PID reused after a crash

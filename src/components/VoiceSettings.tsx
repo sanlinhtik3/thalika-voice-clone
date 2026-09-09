@@ -247,6 +247,15 @@ export function VoiceSettings({
 
   useEffect(() => {
     if (!lexiconOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setLexiconOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [lexiconOpen]);
+
+  useEffect(() => {
+    if (!lexiconOpen) return;
     void fetch("/api/settings/burmese-lexicon", { cache: "no-store" })
       .then((response) => response.json())
       .then((data) => setLexiconEntries(data.entries || []))
@@ -487,6 +496,18 @@ export function VoiceSettings({
 
             {(referenceAudio || selectedProfileId) && (
               <div className="grid gap-2">
+                <span className="text-xs font-medium text-studio-muted">Listen back before generating</span>
+                <audio
+                  controls
+                  preload="metadata"
+                  className="w-full"
+                  src={referenceAudio ? referenceAudio.dataUrl : `/api/voice-profiles/${encodeURIComponent(selectedProfileId!)}/audio`}
+                />
+              </div>
+            )}
+
+            {(referenceAudio || selectedProfileId) && (
+              <div className="grid gap-2">
                 <div className="flex items-center justify-between gap-3 text-sm">
                   <span className="inline-flex items-center gap-2 font-medium text-studio-muted"><Gauge size={15} /> Reference quality</span>
                   <span className="font-semibold text-studio-text">{referenceQualityReport?.score ?? referenceAssessment.score}/100</span>
@@ -629,8 +650,13 @@ export function VoiceSettings({
       </button>
 
       {lexiconOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/30 px-4 backdrop-blur-sm">
-          <section role="dialog" aria-modal="true" className="studio-card-bg max-h-[85vh] w-full max-w-2xl overflow-auto rounded-[2rem] border border-white/10 p-5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-slate-950/30 px-4 backdrop-blur-sm"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setLexiconOpen(false);
+          }}
+        >
+          <section role="dialog" aria-modal="true" aria-label="Burmese Pronunciation Lexicon" className="studio-card-bg max-h-[85vh] w-full max-w-2xl overflow-auto rounded-[2rem] border border-white/10 p-5 shadow-2xl">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div><h2 className="text-lg font-semibold text-studio-text">Burmese Pronunciation Lexicon</h2><p className="text-sm text-studio-muted">Local replacements for names, brands, and loanwords.</p></div>
               <button type="button" onClick={() => setLexiconOpen(false)} aria-label="Close lexicon" className="grid h-9 w-9 place-items-center rounded-xl border border-white/10 text-studio-muted"><X size={16} /></button>

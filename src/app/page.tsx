@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileText, UploadCloud, WandSparkles } from "lucide-react";
+import { FileText, Sparkles, UploadCloud, WandSparkles } from "lucide-react";
 import { AudioPreview } from "@/components/AudioPreview";
 import { AudiobookProductionPanel } from "@/components/AudiobookProductionPanel";
 import { GenerateButton } from "@/components/GenerateButton";
@@ -297,6 +297,100 @@ export default function Home() {
     await loadProfiles();
   }
 
+  // Watches a background job to completion. Used both by generateAudio and, on mount, to re-attach
+  // to a run that was already in flight — a reload used to leave the studio looking idle while the
+  // job kept going with no way to see or stop it.
+  const followJob = useCallback(
+    async (jobId: string) => {
+      setActiveJobId(jobId);
+      const deadline = Date.now() + 40 * 60 * 1000;
+
+      for (;;) {
+        if (Date.now() > deadline) {
+          throw new Error("Generation is taking unusually long. Check the History tab for this job.");
+        }
+        // Rendering progress while the tab is hidden has no user value. Poll slowly in the
+        // background, then return to responsive updates as soon as the user comes back.
+        const pollDelayMs = document.visibilityState === "hidden" ? 8_000 : 1_300;
+        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+
+        let job: {
+          status?: string;
+          completedChunks?: number;
+          totalChunks?: number;
+          progressMessage?: string;
+          audioUrl?: string;
+          audioFile?: string;
+          provider?: string;
+          createdAt?: string;
+          error?: string;
+        };
+        try {
+          const poll = await fetch(`/api/history/${jobId}`, { cache: "no-store" });
+          if (!poll.ok) continue;
+          job = await poll.json();
+        } catch {
+          continue; // transient network hiccup — keep polling
+        }
+
+        if (typeof job.totalChunks === "number" && job.totalChunks > 0) {
+          setProgress({ completed: job.completedChunks ?? 0, total: job.totalChunks, message: job.progressMessage ?? "" });
+        }
+
+        if (job.status === "completed" && job.audioUrl) {
+          setAudioResult({
+            audioUrl: job.audioUrl,
+            filename: job.audioFile || "",
+            provider: job.provider || provider,
+            createdAt: job.createdAt || ""
+          });
+          setStatus("completed");
+          setProgress(undefined);
+          return;
+        }
+        if (job.status === "cancelled") {
+          setStatus("cancelled");
+          setError(job.error || "Cancelled.");
+          return;
+        }
+        if (job.status === "failed") {
+          throw new Error(job.error || "Generation failed");
+        }
+      }
+    },
+    [provider],
+  );
+
+  // Re-attach to a generation that survived a reload (the job runs server-side, not in this tab).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/history", { cache: "no-store" });
+        if (!response.ok) return;
+        const data = (await response.json()) as { jobs?: Array<{ id: string; status: string }> };
+        const running = data.jobs?.find((job) => job.status === "generating");
+        if (!running || cancelled || generationRequestInFlightRef.current) return;
+        generationRequestInFlightRef.current = true;
+        setStatus("generating");
+        try {
+          await followJob(running.id);
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : "Generation failed");
+          setStatus("failed");
+        } finally {
+          generationRequestInFlightRef.current = false;
+          setActiveJobId("");
+        }
+      } catch {
+        // Nothing to resume; the studio just starts idle.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [followJob]);
+
   async function generateAudio() {
     if (generationRequestInFlightRef.current) return;
     const preflight = preflightProvider({
@@ -359,62 +453,7 @@ export default function Home() {
       // Generation runs in the background; poll the job for live progress and the final audio so a
       // long, multi-chunk script isn't tied to one long-lived request.
       setStatus("generating");
-      const jobId: string = data.jobId;
-      setActiveJobId(jobId);
-      const deadline = Date.now() + 40 * 60 * 1000;
-
-      for (;;) {
-        if (Date.now() > deadline) {
-          throw new Error("Generation is taking unusually long. Check the History tab for this job.");
-        }
-        // Rendering progress while the tab is hidden has no user value. Poll slowly in the
-        // background, then return to responsive updates as soon as the user comes back.
-        const pollDelayMs = document.visibilityState === "hidden" ? 8_000 : 1_300;
-        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
-
-        let job: {
-          status?: string;
-          completedChunks?: number;
-          totalChunks?: number;
-          progressMessage?: string;
-          audioUrl?: string;
-          audioFile?: string;
-          provider?: string;
-          createdAt?: string;
-          error?: string;
-        };
-        try {
-          const poll = await fetch(`/api/history/${jobId}`, { cache: "no-store" });
-          if (!poll.ok) continue;
-          job = await poll.json();
-        } catch {
-          continue; // transient network hiccup — keep polling
-        }
-
-        if (typeof job.totalChunks === "number" && job.totalChunks > 0) {
-          setProgress({ completed: job.completedChunks ?? 0, total: job.totalChunks, message: job.progressMessage ?? "" });
-        }
-
-        if (job.status === "completed" && job.audioUrl) {
-          setAudioResult({
-            audioUrl: job.audioUrl,
-            filename: job.audioFile || "",
-            provider: job.provider || provider,
-            createdAt: job.createdAt || ""
-          });
-          setStatus("completed");
-          setProgress(undefined);
-          return;
-        }
-        if (job.status === "cancelled") {
-          setStatus("cancelled");
-          setError(job.error || "Cancelled.");
-          return;
-        }
-        if (job.status === "failed") {
-          throw new Error(job.error || "Generation failed");
-        }
-      }
+      await followJob(data.jobId as string);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Generation failed");
       setStatus("failed");
@@ -478,7 +517,9 @@ export default function Home() {
 
   const workflowSteps = [
     { label: "Script", helper: script.trim() ? "Ready" : "Paste text", icon: FileText, active: Boolean(script.trim()) },
-    { label: "Voice", helper: referenceAudio || selectedProfileId ? "Ready" : "Add sample", icon: UploadCloud, active: Boolean(referenceAudio || selectedProfileId) },
+    isDesign
+      ? { label: "Voice", helper: voiceDescription.trim() ? "Ready" : "Describe it", icon: Sparkles, active: Boolean(voiceDescription.trim()) }
+      : { label: "Voice", helper: referenceAudio || selectedProfileId ? "Ready" : "Add sample", icon: UploadCloud, active: Boolean(referenceAudio || selectedProfileId) },
     { label: "Generate", helper: status === "completed" ? "Done" : "Create audio", icon: WandSparkles, active: status === "completed" }
   ];
   const heroAside = (
