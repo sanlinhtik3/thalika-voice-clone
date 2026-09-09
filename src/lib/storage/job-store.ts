@@ -3,6 +3,7 @@ import { ensureDataDirs, idStamp, localIsoString, readMarkdownFiles, safeJoin, j
 import { parseMarkdown, serializeMarkdown, toNumber } from "../markdown-utils";
 import type { AudiobookChapterMarker, JobRecord, JobStatus, OutputFormat, ProductionMode, VoiceEmotion } from "../types";
 import { deleteListeningReview, readListeningReview } from "./listening-review-store";
+import { deleteSegmentDir, stemFromMasterFile } from "./segment-store";
 
 export function createJobId() {
   return `job_${idStamp()}`;
@@ -192,6 +193,8 @@ export async function deleteJob(jobId: string) {
     }
   };
 
+  // The sidecar directory of stored takes belongs to this job; it must go with it.
+  if (audioFile) await deleteSegmentDir(stemFromMasterFile(audioFile));
   const audioDeleted = await deleteOutput(audioFile);
   await deleteOutput(rawAudioFile);
   await deleteOutput(audiobookManifestFile);

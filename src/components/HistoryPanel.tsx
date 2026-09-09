@@ -1,7 +1,7 @@
 "use client";
 
-import { BookOpenText, CheckCircle2, Clock3, Download, ExternalLink, Gamepad2, Pause, Play, Save, Square, Star, Trash2, Volume2, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { BookOpenText, CheckCircle2, Clock3, Download, ExternalLink, Gamepad2, Layers, Pause, Play, RefreshCw, Save, Square, Star, Trash2, Volume2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AudiobookChapterMarker, ListeningReview, ProductionMode } from "@/lib/types";
 
 interface HistoryJob {
@@ -45,17 +45,20 @@ function HistoryAudioPlayer({
   filename,
   label = "Voice over",
   chapters,
+  version = 0,
 }: {
   filename: string;
   label?: string;
   chapters?: AudiobookChapterMarker[];
+  /** Bumped after a segment redo rewrites this file in place, so the element reloads it. */
+  version?: number;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
-  const audioUrl = `/api/audio/${filename}`;
+  const audioUrl = version > 0 ? `/api/audio/${filename}?v=${version}` : `/api/audio/${filename}`;
   const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
   const activeChapter = useMemo(() => {
     if (!chapters?.length) return undefined;
@@ -206,10 +209,110 @@ function HistoryAudioPlayer({
   );
 }
 
+interface JobSegment {
+  index: number;
+  text: string;
+  durationSeconds: number;
+  regeneratedCount: number;
+  audioUrl: string;
+}
+
+/**
+ * Per-segment audition and redo. Before this, one bad segment out of twenty meant regenerating the
+ * whole script; now a single chunk can be re-rendered with a fresh seed and the master is rebuilt
+ * around it. Loaded lazily - most history rows are never opened.
+ */
+function SegmentEditor({ jobId, onMasterRebuilt }: { jobId: string; onMasterRebuilt: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [segments, setSegments] = useState<JobSegment[]>();
+  const [unavailable, setUnavailable] = useState("");
+  const [busyIndex, setBusyIndex] = useState<number>();
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/history/${encodeURIComponent(jobId)}/segments`, { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok || !data.available) {
+        setUnavailable(data.reason || "Per-segment takes are not available for this generation.");
+        return;
+      }
+      setUnavailable("");
+      setSegments(data.segments as JobSegment[]);
+    } catch {
+      setUnavailable("Could not load the segments for this generation.");
+    }
+  }, [jobId]);
+
+  useEffect(() => {
+    if (open && !segments && !unavailable) void load();
+  }, [open, segments, unavailable, load]);
+
+  async function redo(index: number) {
+    setBusyIndex(index);
+    setError("");
+    try {
+      const response = await fetch(`/api/history/${encodeURIComponent(jobId)}/segments/${index}`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "Could not redo this segment");
+      await load();
+      onMasterRebuilt();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not redo this segment");
+    } finally {
+      setBusyIndex(undefined);
+    }
+  }
+
+  return (
+    <div className="grid gap-2">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="studio-soft-chip-bg inline-flex w-fit items-center gap-2 rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text"
+      >
+        <Layers size={13} /> {open ? "Hide segments" : "Segments"}
+      </button>
+      {open && unavailable && <p className="text-xs leading-5 text-studio-muted">{unavailable}</p>}
+      {open && error && <p className="text-xs leading-5 text-red-600">{error}</p>}
+      {open && segments?.length === 0 && <p className="text-xs text-studio-muted">No stored segments.</p>}
+      {open &&
+        segments?.map((segment) => (
+          <div key={segment.index} className="studio-control-bg grid gap-2 rounded-2xl border border-white/10 p-3">
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-xs leading-5 text-studio-text">
+                <span className="font-semibold">{segment.index + 1}.</span> {segment.text}
+              </p>
+              <span className="shrink-0 text-[11px] tabular-nums text-studio-muted">
+                {formatTime(segment.durationSeconds)}
+                {segment.regeneratedCount > 0 ? ` · redo ×${segment.regeneratedCount}` : ""}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <audio controls preload="none" className="h-8 min-w-0 flex-1" src={`${segment.audioUrl}?v=${segment.regeneratedCount}`} />
+              <button
+                type="button"
+                onClick={() => void redo(segment.index)}
+                disabled={busyIndex !== undefined}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-studio-border px-2 py-1 text-xs font-semibold text-studio-text disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={busyIndex === segment.index ? "animate-spin" : ""} />
+                {busyIndex === segment.index ? "Redoing" : "Redo"}
+              </button>
+            </div>
+          </div>
+        ))}
+    </div>
+  );
+}
+
 export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, onDelete, onCancel, onReviewSaved }: HistoryPanelProps) {
   const [reviewJob, setReviewJob] = useState<HistoryJob | undefined>();
   const [review, setReview] = useState({ speakerSimilarity: 4, burmesePronunciation: 4, naturalness: 4, noise: 4, approval: "review_needed" as "approved" | "review_needed", notes: "" });
   const [reviewError, setReviewError] = useState("");
+  // Bumped per job when a segment redo rewrites its master, so the player reloads the new file.
+  const [masterVersions, setMasterVersions] = useState<Record<string, number>>({});
 
   function openReview(job: HistoryJob) {
     setReviewJob(job);
@@ -313,6 +416,13 @@ export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, onDelete, o
                   filename={job.audioFile}
                   label={job.productionMode === "audiobook" ? "Audiobook master" : job.productionMode === "game_npc" ? "NPC dialogue" : "Voice over"}
                   chapters={job.productionMode === "audiobook" ? job.audiobookChapters : undefined}
+                  version={masterVersions[job.id] || 0}
+                />
+                <SegmentEditor
+                  jobId={job.id}
+                  onMasterRebuilt={() =>
+                    setMasterVersions((current) => ({ ...current, [job.id]: (current[job.id] || 0) + 1 }))
+                  }
                 />
                 {job.rawAudioFile && (
                   <>
