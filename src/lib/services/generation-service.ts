@@ -4,11 +4,12 @@ import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { getProvider } from "@/lib/providers";
 import { RemoteProviderError } from "@/lib/providers/hf-utils";
-import { createJobId, saveJob } from "@/lib/storage/job-store";
+import { createJobId, jobExists, saveJob } from "@/lib/storage/job-store";
 import { readBurmeseLexicon } from "@/lib/storage/burmese-lexicon-store";
 import { saveScript } from "@/lib/storage/script-store";
 import { getNpcVoiceAnchor } from "@/lib/storage/npc-character-store";
 import { getVoiceProfile } from "@/lib/storage/voice-profile-store";
+import { isCancellation, registerGeneration, releaseGeneration } from "./generation-control";
 import type { GenerateVoiceRequest, GenerateVoiceResult, JobRecord, ProviderPreflightResult } from "@/lib/types";
 
 export class ProviderPreflightError extends Error {
@@ -49,12 +50,13 @@ type GenerationContext = {
   effectiveInput: GenerateVoiceRequest;
   scriptId: string;
   title: string;
+  signal: AbortSignal;
 };
 
 // Runs the long multi-chunk generation in the background after the request has returned the
 // jobId. Progress is written to the job record (polled by the client); it never throws — any
 // failure is recorded on the job so a long script can't surface as a dropped HTTP request.
-async function runGeneration({ baseJob, effectiveInput, scriptId, title }: GenerationContext) {
+async function runGeneration({ baseJob, effectiveInput, scriptId, title, signal }: GenerationContext) {
   // Track the latest chunk progress so a failure can localize WHICH chunk broke (Phase 3 error
   // localization). Without this, the failed job would lose completedChunks/totalChunks and the
   // client couldn't show the failing segment in the visual cells.
@@ -67,8 +69,11 @@ async function runGeneration({ baseJob, effectiveInput, scriptId, title }: Gener
       jobId: baseJob.id,
       scriptId,
       title,
+      signal,
       onProgress: async (progress) => {
         lastProgress = { completedChunks: progress.completedChunks, totalChunks: progress.totalChunks, progressMessage: progress.message };
+        // The user can cancel or delete mid-run; either way this job record must stay gone.
+        if (signal.aborted || !(await jobExists(baseJob.id))) return;
         await saveJob({
           ...baseJob,
           status: "generating",
@@ -94,15 +99,22 @@ async function runGeneration({ baseJob, effectiveInput, scriptId, title }: Gener
       content: formatJobContent(provider.name, audio)
     });
   } catch (error) {
+    // A deleted job stays deleted — never recreate the record we are about to write into.
+    if (!(await jobExists(baseJob.id))) return;
+    const cancelled = isCancellation(error);
     await saveJob({
       ...baseJob,
-      status: "failed",
+      status: cancelled ? "cancelled" : "failed",
       completedChunks: lastProgress?.completedChunks,
       totalChunks: lastProgress?.totalChunks,
       progressMessage: lastProgress?.progressMessage,
-      error: providerErrorMessage(error),
-      content: "Generation failed before audio output was created."
+      error: cancelled ? "Cancelled." : providerErrorMessage(error),
+      content: cancelled
+        ? "Generation was cancelled before audio output was created."
+        : "Generation failed before audio output was created."
     }).catch(() => undefined);
+  } finally {
+    releaseGeneration(baseJob.id);
   }
 }
 
@@ -209,11 +221,13 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
   // Fire-and-forget: the job record is the source of truth from here. The client polls it for
   // live progress and the final result, so a long multi-chunk generation no longer depends on a
   // single long-lived HTTP request staying open.
+  const controller = registerGeneration(jobId);
   void runGeneration({
     baseJob,
     effectiveInput,
     scriptId: scriptRecord.id,
-    title: scriptRecord.title
+    title: scriptRecord.title,
+    signal: controller.signal
   }).catch(() => undefined);
 
   return {

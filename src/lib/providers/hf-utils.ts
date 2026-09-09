@@ -31,6 +31,12 @@ export function getHFInferenceTimeout() {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 300000;
 }
 
+// init.signal (the caller's cancellation signal) is combined with the timeout rather than
+// overwritten, so a user cancel aborts the request the same way a timeout does.
+function withTimeoutSignal(init: RequestInit, controller: AbortController) {
+  return init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
+}
+
 export async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = getHFRequestTimeout()) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -38,12 +44,10 @@ export async function fetchWithTimeout(url: string, init: RequestInit = {}, time
   try {
     return await fetch(url, {
       ...init,
-      signal: controller.signal
+      signal: withTimeoutSignal(init, controller)
     });
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new TimeoutError();
-    }
+    if (isTimeoutAbort(error, controller)) throw new TimeoutError();
     throw error;
   } finally {
     clearTimeout(timeout);
@@ -57,18 +61,22 @@ export async function fetchTextWithTimeout(url: string, init: RequestInit = {}, 
   try {
     const response = await fetch(url, {
       ...init,
-      signal: controller.signal
+      signal: withTimeoutSignal(init, controller)
     });
     const text = await response.text();
     return { response, text };
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new TimeoutError();
-    }
+    if (isTimeoutAbort(error, controller)) throw new TimeoutError();
     throw error;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+// Distinguish "the timeout fired" from "the caller cancelled". Both surface as AbortError, but a
+// cancellation must NOT become a retryable TimeoutError or withRetry would keep re-issuing it.
+function isTimeoutAbort(error: unknown, controller: AbortController) {
+  return error instanceof Error && error.name === "AbortError" && controller.signal.aborted;
 }
 
 function retryDelay(attempt: number) {

@@ -59,6 +59,7 @@ import {
   withRetry
 } from "./hf-utils";
 import { getVoxCPM2BaseUrl, isLocalVoxCPM2Endpoint } from "./voxcpm2-health";
+import { GenerationCancelledError, isCancellation } from "../services/generation-control";
 
 // Extra /generate args appended AFTER the 8 public-Space args. These controls are exposed by the
 // local server (and any self-hosted Space) but NOT by the public demo — so they must only be sent
@@ -174,6 +175,7 @@ async function uploadReferenceAudio(
   baseUrl: string,
   referenceAudio: ReferenceAudioPayload,
   decoded: DecodedReferenceAudio,
+  signal?: AbortSignal,
 ) {
   const { bytes, mimeType } = decoded;
   const filename = sanitizeFilename(referenceAudio.filename || "reference.wav");
@@ -182,7 +184,8 @@ async function uploadReferenceAudio(
 
   const response = await fetchWithTimeout(`${baseUrl}/gradio_api/upload`, {
     method: "POST",
-    body: form
+    body: form,
+    signal
   });
   assertOkResponse(response, "VoxCPM2 reference audio upload failed");
 
@@ -276,7 +279,8 @@ async function submitVoxCPM2Generation(
   const response = await fetchWithTimeout(`${baseUrl}/gradio_api/call/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: input.signal
   });
   assertOkResponse(response, "VoxCPM2 remote inference failed");
 
@@ -299,7 +303,8 @@ async function fetchVoxCPM2Result(
 ) {
   const { response: resultResponse, text: resultText } = await fetchTextWithTimeout(`${baseUrl}/gradio_api/call/generate/${eventId}`, {
     method: "GET",
-    headers: { Accept: "text/event-stream" }
+    headers: { Accept: "text/event-stream" },
+    signal: input.signal
   });
   assertOkResponse(resultResponse, "VoxCPM2 remote inference failed");
 
@@ -334,8 +339,8 @@ const SUBMIT_RETRY_ATTEMPTS = 5;
 // anchor plus the rolling accepted baseline before spending an alternate-seed retry.
 const BADCASE_MAX_RETRIES = 2;
 
-async function downloadRemoteAudio(audioUrl: string) {
-  const response = await fetchWithTimeout(audioUrl, { method: "GET" });
+async function downloadRemoteAudio(audioUrl: string, signal?: AbortSignal) {
+  const response = await fetchWithTimeout(audioUrl, { method: "GET", signal });
   assertOkResponse(response, "VoxCPM2 audio download failed");
 
   const contentType = response.headers.get("content-type") || "";
@@ -409,7 +414,7 @@ async function generateRemote(input: GenerateVoiceInput) {
   if (referenceAudio) {
     const decodedReference = decodeReferenceAudio(referenceAudio);
     uploadedReferencePath = await withRetry(
-      () => uploadReferenceAudio(baseUrl, referenceAudio, decodedReference),
+      () => uploadReferenceAudio(baseUrl, referenceAudio, decodedReference, input.signal),
       shouldRetryHFError,
       2,
       async (error, attempt) => {
@@ -487,6 +492,7 @@ async function generateRemote(input: GenerateVoiceInput) {
     }
 
     for (const [chunkIndex, chunk] of chunks.entries()) {
+      if (input.signal?.aborted) throw new GenerationCancelledError();
       const speechChunk = speechChunks[chunkIndex];
       const audiobookChunk = isAudiobookSpeechChunk(speechChunk) ? speechChunk : undefined;
       await appendGenerationLog("chunk_started", {
@@ -537,7 +543,7 @@ async function generateRemote(input: GenerateVoiceInput) {
           2,
           logStageRetry("result")
         );
-        const audio = await withRetry(() => downloadRemoteAudio(remoteAudioUrl), shouldRetryHFError, 2, logStageRetry("download"));
+        const audio = await withRetry(() => downloadRemoteAudio(remoteAudioUrl, input.signal), shouldRetryHFError, 2, logStageRetry("download"));
         try {
           return await convertRemoteAudioToPcm24Wav(audio);
         } catch {
@@ -802,6 +808,10 @@ async function generateRemote(input: GenerateVoiceInput) {
       }
     };
   } catch (error) {
+    if (isCancellation(error)) {
+      await appendGenerationLog("generation_cancelled", { jobId: input.jobId, chunks: chunks.length });
+      throw new GenerationCancelledError();
+    }
     await appendGenerationLog("generation_failed", {
       jobId: input.jobId,
       chunks: chunks.length,
@@ -824,6 +834,7 @@ export const voxcpm2Provider: TTSProvider = {
     try {
       return await generateRemote(input);
     } catch (error) {
+      if (isCancellation(error)) throw error;
       throw new RemoteProviderError("VoxCPM2 remote inference failed", {
         publicMessage: normalizeVoxCPM2Error(error)
       });

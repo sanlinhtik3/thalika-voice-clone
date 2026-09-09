@@ -1,8 +1,8 @@
 "use client";
 
-import { CheckCircle2, Loader2, Radio, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, Radio, SquareSlash, XCircle } from "lucide-react";
 
-export type StudioStatus = "idle" | "saving" | "generating" | "completed" | "failed";
+export type StudioStatus = "idle" | "saving" | "generating" | "completed" | "failed" | "cancelled";
 
 interface StatusPanelProps {
   status: StudioStatus;
@@ -17,15 +17,16 @@ const labels: Record<StudioStatus, string> = {
   saving: "Saving script",
   generating: "Generating audio",
   completed: "Completed",
-  failed: "Failed"
+  failed: "Failed",
+  cancelled: "Cancelled"
 };
 
 export function StatusPanel({ status, error, completedChunks, totalChunks, progressMessage }: StatusPanelProps) {
-  const Icon = status === "completed" ? CheckCircle2 : status === "failed" ? XCircle : status === "idle" ? Radio : Loader2;
+  const Icon = status === "completed" ? CheckCircle2 : status === "failed" ? XCircle : status === "cancelled" ? SquareSlash : status === "idle" ? Radio : Loader2;
   const total = totalChunks ?? 0;
   const completed = completedChunks ?? 0;
   const percent = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
-  const showProgress = (status === "generating" || status === "failed") && total > 0;
+  const showProgress = (status === "generating" || status === "failed" || status === "cancelled") && total > 0;
 
   return (
     <section className="studio-card-bg rounded-[2.2rem] border border-white/10 p-5">
@@ -42,7 +43,9 @@ export function StatusPanel({ status, error, completedChunks, totalChunks, progr
               ? "bg-emerald-400/15 text-emerald-800"
               : status === "failed"
                 ? "bg-red-400/15 text-red-700"
-                : "bg-studio-border text-studio-muted"
+                : status === "cancelled"
+                  ? "bg-amber-400/15 text-amber-800"
+                  : "bg-studio-border text-studio-muted"
           }`}
         >
           {labels[status]}
@@ -54,6 +57,7 @@ export function StatusPanel({ status, error, completedChunks, totalChunks, progr
         {status === "generating" && (progressMessage || "Generating audio through the selected provider.")}
         {status === "completed" && "Audio is ready for preview and download."}
         {status === "failed" && (error || "Something went wrong.")}
+        {status === "cancelled" && "Generation stopped. Nothing was charged to the engine after this point."}
       </p>
       {showProgress && (
         <ChunkProgress completed={completed} total={total} percent={percent} failed={status === "failed"} />

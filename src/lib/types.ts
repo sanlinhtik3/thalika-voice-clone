@@ -3,7 +3,7 @@ export type OutputFormat = "wav" | "mp3";
 export type VoiceEmotion = "neutral" | "calm" | "energetic" | "dramatic";
 export type CloneMode = "balanced" | "high_fidelity";
 export type ProductionMode = "voice_over" | "audiobook" | "game_npc";
-export type JobStatus = "generating" | "completed" | "failed";
+export type JobStatus = "generating" | "completed" | "failed" | "cancelled";
 export type LanguageCode = "unknown" | "my" | "en" | "zh" | "ja" | "ko" | "yue" | "de" | "fr" | "ru" | "pt" | "es" | "it" | "mixed_supported";
 export type CapabilityLevel = "demo" | "baseline" | "production";
 
@@ -140,6 +140,9 @@ export interface GenerateVoiceInput extends GenerateVoiceRequest {
   jobId: string;
   scriptId: string;
   onProgress?: (progress: GenerationProgress) => Promise<void>;
+  // Aborted when the user cancels. Threaded into every remote call so cancelling stops the
+  // in-flight inference instead of waiting for the current chunk to finish.
+  signal?: AbortSignal;
 }
 
 export interface GenerationProgress {

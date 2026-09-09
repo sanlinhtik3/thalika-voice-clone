@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { ensureDataDirs, idStamp, localIsoString, readMarkdownFiles, safeJoin, jobsDir, outputsDir } from "../file-utils";
 import { parseMarkdown, serializeMarkdown, toNumber } from "../markdown-utils";
-import type { AudiobookChapterMarker, JobRecord, OutputFormat, ProductionMode, VoiceEmotion } from "../types";
+import type { AudiobookChapterMarker, JobRecord, JobStatus, OutputFormat, ProductionMode, VoiceEmotion } from "../types";
 import { deleteListeningReview, readListeningReview } from "./listening-review-store";
 
 export function createJobId() {
@@ -70,6 +70,14 @@ function parseAudiobookChapters(value: string | undefined): AudiobookChapterMark
   }
 }
 
+// A record is only "completed" when it says so. An unreadable/torn frontmatter used to fall through
+// to "completed", which surfaced an in-flight job as finished-with-no-audio.
+function parseJobStatus(value: string | undefined): JobStatus {
+  return value === "completed" || value === "failed" || value === "cancelled" || value === "generating"
+    ? value
+    : "failed";
+}
+
 function jobFromMarkdown(content: string, fallbackId = ""): JobRecord {
   const parsed = parseMarkdown(content);
   return {
@@ -80,7 +88,7 @@ function jobFromMarkdown(content: string, fallbackId = ""): JobRecord {
     format: (parsed.frontmatter.format || "wav") as OutputFormat,
     speed: toNumber(parsed.frontmatter.speed, 1),
     emotion: (parsed.frontmatter.emotion || "neutral") as VoiceEmotion,
-    status: parsed.frontmatter.status === "failed" ? "failed" : parsed.frontmatter.status === "generating" ? "generating" : "completed",
+    status: parseJobStatus(parsed.frontmatter.status),
     audioFile: parsed.frontmatter.audioFile,
     rawAudioFile: parsed.frontmatter.rawAudioFile,
     error: parsed.frontmatter.error,
@@ -100,6 +108,17 @@ function jobFromMarkdown(content: string, fallbackId = ""): JobRecord {
     createdAt: parsed.frontmatter.createdAt || "",
     content: parsed.body
   } satisfies JobRecord;
+}
+
+/** Cheap existence probe, so a background loop never recreates a record the user deleted. */
+export async function jobExists(jobId: string) {
+  if (!/^job_[a-zA-Z0-9_-]+$/.test(jobId)) return false;
+  try {
+    await fs.access(safeJoin(jobsDir, `${jobId}.md`));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function getJob(jobId: string): Promise<JobRecord | undefined> {

@@ -73,6 +73,8 @@ export default function Home() {
   const [providerHealth, setProviderHealth] = useState<ProviderHealth | undefined>();
   const [providerHealthLoading, setProviderHealthLoading] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
+  const [activeJobId, setActiveJobId] = useState("");
+  const [cancelling, setCancelling] = useState(false);
   const loadedDraftRef = useRef(false);
   const generationRequestInFlightRef = useRef(false);
 
@@ -358,6 +360,7 @@ export default function Home() {
       // long, multi-chunk script isn't tied to one long-lived request.
       setStatus("generating");
       const jobId: string = data.jobId;
+      setActiveJobId(jobId);
       const deadline = Date.now() + 40 * 60 * 1000;
 
       for (;;) {
@@ -403,6 +406,11 @@ export default function Home() {
           setProgress(undefined);
           return;
         }
+        if (job.status === "cancelled") {
+          setStatus("cancelled");
+          setError(job.error || "Cancelled.");
+          return;
+        }
         if (job.status === "failed") {
           throw new Error(job.error || "Generation failed");
         }
@@ -413,6 +421,19 @@ export default function Home() {
       setProgress(undefined);
     } finally {
       generationRequestInFlightRef.current = false;
+      setActiveJobId("");
+      setCancelling(false);
+    }
+  }
+
+  // Stops the background job server-side; the poll loop above then observes "cancelled" and exits.
+  async function cancelGeneration() {
+    if (!activeJobId || cancelling) return;
+    setCancelling(true);
+    try {
+      await fetch(`/api/history/${activeJobId}/cancel`, { method: "POST" });
+    } catch {
+      setCancelling(false); // let the user try again; the poll loop is still running
     }
   }
 
@@ -559,6 +580,8 @@ export default function Home() {
               label={productionMode === "audiobook" ? "Generate Audiobook" : "Generate Local Audio"}
               loadingLabel={productionMode === "audiobook" ? "Generating Audiobook..." : "Generating..."}
               onClick={generateAudio}
+              onCancel={activeJobId ? () => void cancelGeneration() : undefined}
+              cancelling={cancelling}
             />
             <StatusPanel status={status} error={error} completedChunks={progress?.completed} totalChunks={progress?.total} progressMessage={progress?.message} />
             <AudioPreview result={audioResult} />

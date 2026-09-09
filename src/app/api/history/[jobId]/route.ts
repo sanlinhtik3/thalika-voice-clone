@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cancelGeneration } from "@/lib/services/generation-control";
 import { deleteJob, getJob } from "@/lib/storage/job-store";
 
 export const runtime = "nodejs";
@@ -28,6 +29,9 @@ export async function DELETE(_request: Request, context: { params: Promise<{ job
   const { jobId } = await context.params;
 
   try {
+    // Stop the background loop FIRST. Deleting a running job used to leave the loop alive, and its
+    // next progress save recreated the record the user had just deleted.
+    cancelGeneration(jobId);
     const deleted = await deleteJob(jobId);
     return NextResponse.json({
       ok: true,
