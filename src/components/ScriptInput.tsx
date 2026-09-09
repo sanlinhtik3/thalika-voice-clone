@@ -7,11 +7,12 @@ interface ScriptInputProps {
   title: string;
   script: string;
   error?: string;
+  helperText?: string;
   onTitleChange: (value: string) => void;
   onScriptChange: (value: string) => void;
 }
 
-export function ScriptInput({ title, script, error, onTitleChange, onScriptChange }: ScriptInputProps) {
+export function ScriptInput({ title, script, error, helperText, onTitleChange, onScriptChange }: ScriptInputProps) {
   return (
     <section className="studio-card-bg rounded-[2.2rem] border border-white/10 p-5">
       <div className="mb-4 flex items-end justify-between gap-4">
@@ -54,7 +55,7 @@ export function ScriptInput({ title, script, error, onTitleChange, onScriptChang
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm">
         <span className={error ? "text-red-600" : "text-studio-muted"}>
-          {error || "Long scripts are chunked automatically and saved as one final WAV."}
+          {error || helperText || "Long scripts are chunked automatically and saved as one final WAV."}
         </span>
         <span className="text-studio-muted">{script.trim().split(/\s+/).filter(Boolean).length} words</span>
       </div>

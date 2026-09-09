@@ -266,12 +266,6 @@ function decodePcmSample(
 }
 
 function pcmWavToChannelData(wav: ParsedWav) {
-  if (wav.sampleRate !== MASTER_SAMPLE_RATE) {
-    throw new Error(
-      `Remote WAV sample rate changed: expected ${MASTER_SAMPLE_RATE}Hz.`,
-    );
-  }
-
   const bytesPerSample = wav.bitsPerSample / 8;
   if (!Number.isInteger(bytesPerSample) || wav.blockAlign <= 0) {
     throw new Error("Invalid PCM WAV block alignment.");
@@ -296,21 +290,32 @@ function pcmWavToChannelData(wav: ParsedWav) {
   return channels;
 }
 
+function resampleLinear(channel: Float32Array, sourceRate: number, targetRate: number) {
+  if (sourceRate === targetRate) return channel;
+  if (!(sourceRate > 0) || !(targetRate > 0)) throw new Error("Invalid audio sample rate.");
+  const outputLength = Math.max(1, Math.round((channel.length * targetRate) / sourceRate));
+  const output = new Float32Array(outputLength);
+  const scale = sourceRate / targetRate;
+  for (let index = 0; index < outputLength; index += 1) {
+    const position = index * scale;
+    const left = Math.min(channel.length - 1, Math.floor(position));
+    const right = Math.min(channel.length - 1, left + 1);
+    const mix = position - left;
+    output[index] = channel[left] * (1 - mix) + channel[right] * mix;
+  }
+  return output;
+}
+
 export function encodePcm24Wav(
   channelData: Float32Array[],
   sampleRate: number,
 ) {
-  if (sampleRate !== MASTER_SAMPLE_RATE) {
-    throw new Error(
-      `Remote audio sample rate changed: expected ${MASTER_SAMPLE_RATE}Hz.`,
-    );
-  }
-
   if (!channelData.length || channelData.some((channel) => channel.length === 0)) {
     throw new Error("Remote audio must contain at least one non-empty channel.");
   }
 
-  const sampleCount = Math.min(...channelData.map((channel) => channel.length));
+  const masteredChannels = channelData.map((channel) => resampleLinear(channel, sampleRate, MASTER_SAMPLE_RATE));
+  const sampleCount = Math.min(...masteredChannels.map((channel) => channel.length));
   const bytesPerSample = MASTER_BITS_PER_SAMPLE / 8;
   const blockAlign = MASTER_CHANNELS * bytesPerSample;
   const byteRate = MASTER_SAMPLE_RATE * blockAlign;
@@ -318,8 +323,8 @@ export function encodePcm24Wav(
 
   for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex += 1) {
     const mixedSample =
-      channelData.reduce((sum, channel) => sum + channel[sampleIndex], 0) /
-      channelData.length;
+      masteredChannels.reduce((sum, channel) => sum + channel[sampleIndex], 0) /
+      masteredChannels.length;
     // A NaN/Infinity sample (e.g. from a corrupt MP3 decode) would make writeIntLE throw
     // RangeError and crash the whole merge. Treat non-finite samples as silence.
     const finiteSample = Number.isFinite(mixedSample) ? mixedSample : 0;
@@ -347,13 +352,16 @@ export async function convertRemoteAudioToPcm24Wav(
   bytes: Buffer,
 ): Promise<PcmWavConversionResult> {
   const remoteFormat = detectAudioBufferFormat(bytes);
-  const decoded =
-    remoteFormat === "mp3"
-      ? await decodeMp3(bytes)
-      : {
-          channelData: pcmWavToChannelData(parsePcmWavBuffer(bytes)),
-          sampleRate: MASTER_SAMPLE_RATE,
-        };
+  let decoded: { channelData: Float32Array[]; sampleRate: number };
+  if (remoteFormat === "mp3") {
+    decoded = await decodeMp3(bytes);
+  } else {
+    const parsed = parsePcmWavBuffer(bytes);
+    decoded = {
+      channelData: pcmWavToChannelData(parsed),
+      sampleRate: parsed.sampleRate,
+    };
+  }
   const { channelData, sampleRate } = decoded;
 
   const wav = encodePcm24Wav(channelData, sampleRate);
@@ -362,7 +370,7 @@ export async function convertRemoteAudioToPcm24Wav(
   return {
     wav,
     remoteFormat,
-    sampleRate,
+    sampleRate: MASTER_SAMPLE_RATE,
     channels: MASTER_CHANNELS,
     bitsPerSample: MASTER_BITS_PER_SAMPLE,
   };
@@ -412,6 +420,13 @@ const MASTER_FADE_MILLISECONDS = 4;
 const MASTER_MAX_GAIN = 6;
 // Skip very long files to keep this in-memory pass bounded (~25 min at the master format).
 const MASTER_MAX_DATA_BYTES = 256 * 1024 * 1024;
+// Internal chunk boundaries need their own short envelope. The final master fade only protects the
+// beginning/end of the whole file and cannot prevent a zero-to-speech jump after an inserted pause.
+const CHUNK_BOUNDARY_FADE_MILLISECONDS = 10;
+// Only compensate literal digital silence already present at chunk edges. Low-level room tone is
+// intentionally preserved and must not be mistaken for removable silence.
+const DIGITAL_SILENCE_SAMPLE_THRESHOLD = 1;
+const MAX_EDGE_SILENCE_SCAN_MILLISECONDS = 500;
 
 // A chunk counts as voiced above this fraction of its own peak (~ -36 dBFS relative).
 const SILENCE_THRESHOLD_RATIO = 0.015;
@@ -426,10 +441,78 @@ export interface PcmChunkMetrics {
   activeRmsDbfs: number;
   peakDbfs: number;
   activeRatio: number;
+  pitchHz: number;
+  pitchConfidence: number;
+  zeroCrossingRate: number;
+  dynamicsDb: number;
 }
 
 function dbfs(amplitude: number) {
   return amplitude > 0 ? 20 * Math.log10(amplitude) : -Infinity;
+}
+
+function standardDeviation(values: number[]) {
+  if (values.length < 2) return 0;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
+}
+
+function estimatePitch(samples: Float32Array, sampleRate: number) {
+  const downsample = Math.max(1, Math.floor(sampleRate / 12_000));
+  const analysisRate = sampleRate / downsample;
+  const sourceWindow = Math.min(samples.length, Math.round(sampleRate * 1.2));
+  if (sourceWindow < sampleRate * 0.08) return { pitchHz: 0, pitchConfidence: 0 };
+
+  let bestStart = 0;
+  let bestEnergy = 0;
+  const hop = Math.max(1, Math.floor(sourceWindow / 4));
+  for (let start = 0; start + sourceWindow <= samples.length; start += hop) {
+    let energy = 0;
+    for (let index = start; index < start + sourceWindow; index += downsample) {
+      energy += samples[index] ** 2;
+    }
+    if (energy > bestEnergy) {
+      bestEnergy = energy;
+      bestStart = start;
+    }
+  }
+
+  const downsampledLength = Math.floor(sourceWindow / downsample);
+  const signal = new Float32Array(downsampledLength);
+  let mean = 0;
+  for (let index = 0; index < downsampledLength; index += 1) {
+    const sample = samples[bestStart + index * downsample] || 0;
+    signal[index] = sample;
+    mean += sample;
+  }
+  mean /= signal.length;
+  for (let index = 0; index < signal.length; index += 1) signal[index] -= mean;
+
+  const minimumLag = Math.max(2, Math.floor(analysisRate / 420));
+  const maximumLag = Math.min(signal.length - 2, Math.ceil(analysisRate / 65));
+  let bestLag = 0;
+  let bestCorrelation = 0;
+  for (let lag = minimumLag; lag <= maximumLag; lag += 1) {
+    let correlation = 0;
+    let energyA = 0;
+    let energyB = 0;
+    for (let index = 0; index < signal.length - lag; index += 1) {
+      const left = signal[index];
+      const right = signal[index + lag];
+      correlation += left * right;
+      energyA += left * left;
+      energyB += right * right;
+    }
+    const normalized = energyA > 0 && energyB > 0 ? correlation / Math.sqrt(energyA * energyB) : 0;
+    if (normalized > bestCorrelation) {
+      bestCorrelation = normalized;
+      bestLag = lag;
+    }
+  }
+
+  return bestLag > 0 && bestCorrelation >= 0.2
+    ? { pitchHz: analysisRate / bestLag, pitchConfidence: bestCorrelation }
+    : { pitchHz: 0, pitchConfidence: Math.max(0, bestCorrelation) };
 }
 
 export function measurePcm24Chunk(buffer: Buffer): PcmChunkMetrics {
@@ -440,30 +523,66 @@ export function measurePcm24Chunk(buffer: Buffer): PcmChunkMetrics {
 
   const sampleCount = Math.floor(wav.data.length / 3);
   if (sampleCount === 0) {
-    return { durationSeconds: 0, activeRmsDbfs: -Infinity, peakDbfs: -Infinity, activeRatio: 0 };
+    return {
+      durationSeconds: 0,
+      activeRmsDbfs: -Infinity,
+      peakDbfs: -Infinity,
+      activeRatio: 0,
+      pitchHz: 0,
+      pitchConfidence: 0,
+      zeroCrossingRate: 0,
+      dynamicsDb: 0,
+    };
   }
 
+  const samples = new Float32Array(sampleCount);
   let peak = 0;
   for (let index = 0; index < sampleCount; index += 1) {
-    peak = Math.max(peak, Math.abs(wav.data.readIntLE(index * 3, 3)) / INT24_MAX);
+    const sample = wav.data.readIntLE(index * 3, 3) / INT24_MAX;
+    samples[index] = sample;
+    peak = Math.max(peak, Math.abs(sample));
   }
 
   const activeThreshold = Math.max(peak * SILENCE_THRESHOLD_RATIO, Math.pow(10, -60 / 20));
   let activeSamples = 0;
   let squareSum = 0;
+  let zeroCrossings = 0;
+  let previousActiveSample = 0;
+  let hasPreviousActiveSample = false;
+  const windowSamples = Math.max(1, Math.round(wav.sampleRate * 0.1));
+  const windowLevels: number[] = [];
+  let windowSquareSum = 0;
+  let windowActiveSamples = 0;
   for (let index = 0; index < sampleCount; index += 1) {
-    const sample = wav.data.readIntLE(index * 3, 3) / INT24_MAX;
-    if (Math.abs(sample) < activeThreshold) continue;
-    squareSum += sample * sample;
-    activeSamples += 1;
+    const sample = samples[index];
+    if (Math.abs(sample) >= activeThreshold) {
+      squareSum += sample * sample;
+      activeSamples += 1;
+      windowSquareSum += sample * sample;
+      windowActiveSamples += 1;
+      if (hasPreviousActiveSample && Math.sign(sample) !== Math.sign(previousActiveSample)) zeroCrossings += 1;
+      previousActiveSample = sample;
+      hasPreviousActiveSample = true;
+    }
+    if ((index + 1) % windowSamples === 0 || index === sampleCount - 1) {
+      if (windowActiveSamples > windowSamples * 0.08) {
+        windowLevels.push(dbfs(Math.sqrt(windowSquareSum / windowActiveSamples)));
+      }
+      windowSquareSum = 0;
+      windowActiveSamples = 0;
+    }
   }
 
   const activeRms = activeSamples > 0 ? Math.sqrt(squareSum / activeSamples) : 0;
+  const pitch = estimatePitch(samples, wav.sampleRate);
   return {
     durationSeconds: wav.data.length / wav.byteRate,
     activeRmsDbfs: dbfs(activeRms),
     peakDbfs: dbfs(peak),
     activeRatio: activeSamples / sampleCount,
+    ...pitch,
+    zeroCrossingRate: activeSamples > 1 ? zeroCrossings / (activeSamples - 1) : 0,
+    dynamicsDb: standardDeviation(windowLevels.filter(Number.isFinite)),
   };
 }
 
@@ -560,6 +679,105 @@ export async function trimSilenceEdges(filePath: string) {
   await fs.writeFile(filePath, Buffer.concat([header, trimmed]));
 }
 
+export interface ChunkBoundaryFadeOptions {
+  fadeIn?: boolean;
+  fadeOut?: boolean;
+  fadeMilliseconds?: number;
+}
+
+/**
+ * Smooth only internal speech boundaries. VoxCPM chunks can begin with a full-amplitude sample
+ * after digital silence; direct concatenation makes that transition audible as a tiny hitch/click.
+ * The envelope begins at the first active sample and ends at the last active sample, preserving
+ * the quiet guard audio retained by trimSilenceEdges.
+ */
+export async function smoothPcm24ChunkBoundaries(
+  filePath: string,
+  options: ChunkBoundaryFadeOptions = {},
+) {
+  const wav = await parsePcmWavFile(filePath);
+  const bytesPerSample = wav.bitsPerSample / 8;
+  if (bytesPerSample !== 3 || wav.dataSize === 0) {
+    return { fadeInSamples: 0, fadeOutSamples: 0 };
+  }
+
+  const handle = await fs.open(filePath, "r+");
+  try {
+    const data = Buffer.alloc(wav.dataSize);
+    const { bytesRead } = await handle.read(data, 0, wav.dataSize, wav.dataStart);
+    if (bytesRead !== wav.dataSize) {
+      return { fadeInSamples: 0, fadeOutSamples: 0 };
+    }
+
+    const sampleCount = Math.floor(data.length / bytesPerSample);
+    let peak = 0;
+    for (let index = 0; index < sampleCount; index += 1) {
+      peak = Math.max(peak, Math.abs(data.readIntLE(index * bytesPerSample, bytesPerSample)));
+    }
+    if (peak === 0) return { fadeInSamples: 0, fadeOutSamples: 0 };
+
+    const threshold = Math.max(1, peak * SILENCE_THRESHOLD_RATIO);
+    let firstActive = 0;
+    while (
+      firstActive < sampleCount &&
+      Math.abs(data.readIntLE(firstActive * bytesPerSample, bytesPerSample)) <= threshold
+    ) {
+      firstActive += 1;
+    }
+    let lastActive = sampleCount - 1;
+    while (
+      lastActive > firstActive &&
+      Math.abs(data.readIntLE(lastActive * bytesPerSample, bytesPerSample)) <= threshold
+    ) {
+      lastActive -= 1;
+    }
+    if (firstActive >= lastActive) return { fadeInSamples: 0, fadeOutSamples: 0 };
+
+    const requestedFadeSamples = Math.max(
+      1,
+      Math.round(
+        (wav.sampleRate * (options.fadeMilliseconds ?? CHUNK_BOUNDARY_FADE_MILLISECONDS)) / 1000,
+      ),
+    );
+    const activeSamples = lastActive - firstActive + 1;
+    const maximumFadeSamples =
+      options.fadeIn !== false && options.fadeOut !== false
+        ? Math.max(1, Math.floor(activeSamples / 2))
+        : activeSamples;
+    const fadeInSamples = options.fadeIn === false
+      ? 0
+      : Math.min(requestedFadeSamples, maximumFadeSamples);
+    const fadeOutSamples = options.fadeOut === false
+      ? 0
+      : Math.min(requestedFadeSamples, maximumFadeSamples);
+
+    const fadeInEnd = firstActive + fadeInSamples;
+    const fadeOutStart = lastActive - fadeOutSamples + 1;
+    for (let index = firstActive; index <= lastActive; index += 1) {
+      let gain = 1;
+      if (fadeInSamples > 0 && index < fadeInEnd) {
+        gain *= (index - firstActive + 1) / fadeInSamples;
+      }
+      if (fadeOutSamples > 0 && index >= fadeOutStart) {
+        gain *= (lastActive - index + 1) / fadeOutSamples;
+      }
+      if (gain === 1) continue;
+
+      const value = data.readIntLE(index * bytesPerSample, bytesPerSample) * gain;
+      data.writeIntLE(
+        Math.max(INT24_MIN, Math.min(INT24_MAX, Math.round(value))),
+        index * bytesPerSample,
+        bytesPerSample,
+      );
+    }
+
+    await handle.write(data, 0, data.length, wav.dataStart);
+    return { fadeInSamples, fadeOutSamples };
+  } finally {
+    await handle.close();
+  }
+}
+
 // Peak-normalize a finished 24-bit master in place and apply tiny edge fades. Both operations are
 // purely multiplicative, so inserted silence stays silent and no sample can exceed the target.
 export async function normalizeMasterPeak(filePath: string) {
@@ -619,6 +837,54 @@ export async function validatePcm24MasterFile(filePath: string) {
   }
 }
 
+async function countDigitalSilenceSamples(
+  wav: ParsedWavFile,
+  edge: "start" | "end",
+) {
+  const bytesPerSample = wav.bitsPerSample / 8;
+  if (bytesPerSample !== 3 || wav.dataSize === 0) return 0;
+
+  const totalSamples = Math.floor(wav.dataSize / bytesPerSample);
+  const scanSamples = Math.min(
+    totalSamples,
+    Math.round((wav.sampleRate * MAX_EDGE_SILENCE_SCAN_MILLISECONDS) / 1000),
+  );
+  const scanBytes = scanSamples * bytesPerSample;
+  const position = edge === "start"
+    ? wav.dataStart
+    : wav.dataStart + wav.dataSize - scanBytes;
+  const handle = await fs.open(wav.filePath, "r");
+
+  try {
+    const data = Buffer.alloc(scanBytes);
+    const { bytesRead } = await handle.read(data, 0, scanBytes, position);
+    if (bytesRead !== scanBytes) return 0;
+
+    let silenceSamples = 0;
+    if (edge === "start") {
+      while (
+        silenceSamples < scanSamples &&
+        Math.abs(data.readIntLE(silenceSamples * bytesPerSample, bytesPerSample)) <=
+          DIGITAL_SILENCE_SAMPLE_THRESHOLD
+      ) {
+        silenceSamples += 1;
+      }
+    } else {
+      while (
+        silenceSamples < scanSamples &&
+        Math.abs(
+          data.readIntLE((scanSamples - silenceSamples - 1) * bytesPerSample, bytesPerSample),
+        ) <= DIGITAL_SILENCE_SAMPLE_THRESHOLD
+      ) {
+        silenceSamples += 1;
+      }
+    }
+    return silenceSamples;
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function mergeWavFiles(
   filePaths: string[],
   outputFilePath: string,
@@ -653,14 +919,20 @@ export async function mergeWavFiles(
     throw new Error("Generated WAV chunks do not match the PCM master format.");
   }
 
+  const edgeSilence = await Promise.all(
+    wavFiles.map(async (wav) => ({
+      leading: await countDigitalSilenceSamples(wav, "start"),
+      trailing: await countDigitalSilenceSamples(wav, "end"),
+    })),
+  );
   const silenceSizes = filePaths.slice(0, -1).map((_, index) => {
     const milliseconds = Array.isArray(gapMilliseconds)
       ? (gapMilliseconds[index] ?? 120)
       : gapMilliseconds;
-    return (
-      Math.round((first.byteRate * milliseconds) / 1000 / first.blockAlign) *
-      first.blockAlign
-    );
+    const targetSamples = Math.round((first.sampleRate * milliseconds) / 1000);
+    const existingDigitalSilence =
+      edgeSilence[index].trailing + edgeSilence[index + 1].leading;
+    return Math.max(0, targetSamples - existingDigitalSilence) * first.blockAlign;
   });
   const dataSize =
     wavFiles.reduce((sum, wav) => sum + wav.dataSize, 0) +
@@ -689,6 +961,7 @@ export async function mergeWavFiles(
     output.end();
     await once(output, "finish");
     await validatePcm24MasterFile(outputFilePath);
+    return silenceSizes.map((size) => (size / first.byteRate) * 1000);
   } catch (error) {
     output.destroy();
     await fs.rm(outputFilePath, { force: true });

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { HistoryPanel } from "@/components/HistoryPanel";
 import { StudioPageShell } from "@/components/StudioPageShell";
-import type { ListeningReview } from "@/lib/types";
+import type { AudiobookChapterMarker, ListeningReview, ProductionMode } from "@/lib/types";
 
 interface HistoryJob {
   id: string;
@@ -19,6 +19,9 @@ interface HistoryJob {
   totalChunks?: number;
   progressMessage?: string;
   review?: ListeningReview;
+  productionMode?: ProductionMode;
+  audiobookManifestFile?: string;
+  audiobookChapters?: AudiobookChapterMarker[];
 }
 
 export default function HistoryPage() {
@@ -38,8 +41,24 @@ export default function HistoryPage() {
 
   useEffect(() => {
     if (!jobs.some((job) => job.status === "generating")) return;
-    const timer = window.setInterval(() => void loadHistory(), 2000);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    const stopPolling = () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      timer = undefined;
+    };
+    const syncPolling = () => {
+      stopPolling();
+      if (document.visibilityState === "hidden") return;
+      void loadHistory();
+      timer = window.setInterval(() => void loadHistory(), 2000);
+    };
+
+    syncPolling();
+    document.addEventListener("visibilitychange", syncPolling);
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", syncPolling);
+    };
   }, [jobs, loadHistory]);
 
   async function deleteHistoryJob(job: HistoryJob) {

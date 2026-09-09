@@ -3,7 +3,7 @@ import { Sparkles } from "lucide-react";
 import { AppHeader } from "./AppHeader";
 
 interface StudioPageShellProps {
-  activeTab: "script" | "voiceover" | "history" | "storage";
+  activeTab: "script" | "voiceover" | "npc" | "history" | "storage";
   badge: string;
   title: string;
   description: string;

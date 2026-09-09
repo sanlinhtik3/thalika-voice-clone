@@ -10,6 +10,7 @@ export const outputsDir = path.join(dataDir, "outputs");
 export const legacyOutputsBackupDir = path.join(outputsDir, "legacy-backup");
 export const logsDir = path.join(dataDir, "logs");
 export const profilesDir = path.join(dataDir, "profiles");
+export const npcVoicesDir = path.join(dataDir, "npc-voices");
 export const reviewsDir = path.join(dataDir, "reviews");
 export const memoryFile = path.join(dataDir, "memory", "MEMORY.md");
 export const burmeseLexiconFile = path.join(dataDir, "memory", "burmese-lexicon.json");
@@ -22,6 +23,7 @@ export async function ensureDataDirs() {
     fs.mkdir(legacyOutputsBackupDir, { recursive: true }),
     fs.mkdir(logsDir, { recursive: true }),
     fs.mkdir(profilesDir, { recursive: true }),
+    fs.mkdir(npcVoicesDir, { recursive: true }),
     fs.mkdir(reviewsDir, { recursive: true }),
     fs.mkdir(path.dirname(memoryFile), { recursive: true })
   ]);

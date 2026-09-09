@@ -1,8 +1,8 @@
 "use client";
 
-import { CheckCircle2, Clock3, Download, ExternalLink, Pause, Play, Save, Star, Trash2, Volume2, X } from "lucide-react";
-import { useRef, useState } from "react";
-import type { ListeningReview } from "@/lib/types";
+import { BookOpenText, CheckCircle2, Clock3, Download, ExternalLink, Gamepad2, Pause, Play, Save, Star, Trash2, Volume2, X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import type { AudiobookChapterMarker, ListeningReview, ProductionMode } from "@/lib/types";
 
 interface HistoryJob {
   id: string;
@@ -18,6 +18,9 @@ interface HistoryJob {
   totalChunks?: number;
   progressMessage?: string;
   review?: ListeningReview;
+  productionMode?: ProductionMode;
+  audiobookManifestFile?: string;
+  audiobookChapters?: AudiobookChapterMarker[];
 }
 
 interface HistoryPanelProps {
@@ -36,7 +39,15 @@ function formatTime(seconds: number) {
   return `${minutes}:${remainder}`;
 }
 
-function HistoryAudioPlayer({ filename }: { filename: string }) {
+function HistoryAudioPlayer({
+  filename,
+  label = "Voice over",
+  chapters,
+}: {
+  filename: string;
+  label?: string;
+  chapters?: AudiobookChapterMarker[];
+}) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -44,6 +55,10 @@ function HistoryAudioPlayer({ filename }: { filename: string }) {
   const [playbackRate, setPlaybackRate] = useState(1);
   const audioUrl = `/api/audio/${filename}`;
   const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const activeChapter = useMemo(() => {
+    if (!chapters?.length) return undefined;
+    return [...chapters].reverse().find((chapter) => currentTime >= chapter.startSeconds) || chapters[0];
+  }, [chapters, currentTime]);
 
   async function togglePlayback() {
     const audio = audioRef.current;
@@ -77,6 +92,14 @@ function HistoryAudioPlayer({ filename }: { filename: string }) {
     setPlaybackRate(value);
   }
 
+  function seekToChapter(index: number) {
+    const chapter = chapters?.find((item) => item.index === index);
+    const audio = audioRef.current;
+    if (!chapter || !audio) return;
+    audio.currentTime = chapter.startSeconds;
+    setCurrentTime(chapter.startSeconds);
+  }
+
   return (
     <div className="studio-control-bg rounded-[1.6rem] border border-white/10 p-3">
       <audio
@@ -103,7 +126,7 @@ function HistoryAudioPlayer({ filename }: { filename: string }) {
           <div className="mb-1 flex items-center justify-between gap-3 text-xs text-studio-muted">
             <span className="inline-flex min-w-0 items-center gap-2 text-studio-accent">
               <Volume2 size={14} className="shrink-0" />
-              <span>Voice over</span>
+              <span>{label}</span>
             </span>
             <span className="shrink-0 tabular-nums">
               {formatTime(currentTime)} / {formatTime(duration)}
@@ -120,6 +143,25 @@ function HistoryAudioPlayer({ filename }: { filename: string }) {
           />
         </div>
       </div>
+
+        {chapters && chapters.length > 0 && (
+          <label className="studio-soft-chip-bg flex min-w-0 items-center gap-2 rounded-2xl border border-white/10 px-3 py-2 text-xs text-studio-muted sm:ml-[52px]">
+            <BookOpenText size={14} className="shrink-0 text-studio-accent" />
+            <span className="shrink-0 font-semibold text-studio-text">Chapter</span>
+            <select
+              value={activeChapter?.index ?? chapters[0].index}
+              onChange={(event) => seekToChapter(Number(event.target.value))}
+              className="min-w-0 flex-1 bg-transparent text-studio-text outline-none"
+              aria-label="Jump to audiobook chapter"
+            >
+              {chapters.map((chapter) => (
+                <option key={chapter.index} value={chapter.index}>
+                  {chapter.index + 1}. {chapter.title} · {formatTime(chapter.startSeconds)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pl-0 sm:pl-[52px]">
         <div className="studio-soft-chip-bg flex rounded-full border border-white/10 p-1">
@@ -213,6 +255,16 @@ export function HistoryPanel({ jobs, deletingJobId, onDelete, onReviewSaved }: H
                 <span className="studio-soft-chip-bg rounded-full border border-white/10 px-2 py-1">{job.provider}</span>
                 <span className="studio-soft-chip-bg rounded-full border border-white/10 px-2 py-1">{job.emotion}</span>
                 <span className="studio-soft-chip-bg rounded-full border border-white/10 px-2 py-1">{job.format}</span>
+                {job.productionMode === "audiobook" && (
+                  <span className="studio-soft-chip-bg inline-flex items-center gap-1 rounded-full border border-white/10 px-2 py-1">
+                    <BookOpenText size={12} /> Audiobook · {job.audiobookChapters?.length || 0} chapters
+                  </span>
+                )}
+                {job.productionMode === "game_npc" && (
+                  <span className="studio-soft-chip-bg inline-flex items-center gap-1 rounded-full border border-white/10 px-2 py-1">
+                    <Gamepad2 size={12} /> Game NPC
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="rounded-full border border-studio-border px-2 py-1 text-xs text-studio-muted">
@@ -243,7 +295,11 @@ export function HistoryPanel({ jobs, deletingJobId, onDelete, onReviewSaved }: H
             {job.audioFile && (
               <div className="flex flex-col gap-2">
                 {job.rawAudioFile && <p className="text-xs font-medium text-studio-muted">Mastered</p>}
-                <HistoryAudioPlayer filename={job.audioFile} />
+                <HistoryAudioPlayer
+                  filename={job.audioFile}
+                  label={job.productionMode === "audiobook" ? "Audiobook master" : job.productionMode === "game_npc" ? "NPC dialogue" : "Voice over"}
+                  chapters={job.productionMode === "audiobook" ? job.audiobookChapters : undefined}
+                />
                 {job.rawAudioFile && (
                   <>
                     <p className="text-xs font-medium text-studio-muted">Raw (un-mastered) — A/B</p>

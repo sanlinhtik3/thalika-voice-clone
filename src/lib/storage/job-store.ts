@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { ensureDataDirs, idStamp, localIsoString, readMarkdownFiles, safeJoin, jobsDir, outputsDir } from "../file-utils";
 import { parseMarkdown, serializeMarkdown, toNumber } from "../markdown-utils";
-import type { JobRecord, OutputFormat, VoiceEmotion } from "../types";
+import type { AudiobookChapterMarker, JobRecord, OutputFormat, ProductionMode, VoiceEmotion } from "../types";
 import { deleteListeningReview, readListeningReview } from "./listening-review-store";
 
 export function createJobId() {
@@ -35,6 +35,13 @@ export async function saveJob(record: Omit<JobRecord, "createdAt"> & { createdAt
       normalizationChanges: job.normalizationChanges,
       referenceQualityScore: job.referenceQualityScore,
       referenceTranscriptUsed: job.referenceTranscriptUsed,
+      productionMode: job.productionMode,
+      npcCharacterId: job.npcCharacterId,
+      npcLineId: job.npcLineId,
+      audiobookManifestFile: job.audiobookManifestFile,
+      audiobookChapters: job.audiobookChapters?.length
+        ? JSON.stringify(job.audiobookChapters)
+        : undefined,
       createdAt: job.createdAt
     },
     job.content
@@ -42,6 +49,25 @@ export async function saveJob(record: Omit<JobRecord, "createdAt"> & { createdAt
 
   await fs.writeFile(safeJoin(jobsDir, `${job.id}.md`), markdown, "utf8");
   return job;
+}
+
+function parseAudiobookChapters(value: string | undefined): AudiobookChapterMarker[] | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = JSON.parse(value) as AudiobookChapterMarker[];
+    if (!Array.isArray(parsed)) return undefined;
+    return parsed.filter(
+      (chapter) =>
+        Number.isInteger(chapter.index) &&
+        typeof chapter.title === "string" &&
+        Number.isFinite(chapter.startSeconds) &&
+        Number.isFinite(chapter.endSeconds) &&
+        Number.isFinite(chapter.durationSeconds) &&
+        Number.isInteger(chapter.chunkCount),
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 function jobFromMarkdown(content: string, fallbackId = ""): JobRecord {
@@ -66,6 +92,11 @@ function jobFromMarkdown(content: string, fallbackId = ""): JobRecord {
     normalizationChanges: toNumber(parsed.frontmatter.normalizationChanges, 0),
     referenceQualityScore: toNumber(parsed.frontmatter.referenceQualityScore, 0),
     referenceTranscriptUsed: parsed.frontmatter.referenceTranscriptUsed === "true",
+    productionMode: (parsed.frontmatter.productionMode || "voice_over") as ProductionMode,
+    npcCharacterId: parsed.frontmatter.npcCharacterId,
+    npcLineId: parsed.frontmatter.npcLineId,
+    audiobookManifestFile: parsed.frontmatter.audiobookManifestFile,
+    audiobookChapters: parseAudiobookChapters(parsed.frontmatter.audiobookChapters),
     createdAt: parsed.frontmatter.createdAt || "",
     content: parsed.body
   } satisfies JobRecord;
@@ -105,6 +136,7 @@ export async function deleteJob(jobId: string) {
   const parsed = parseMarkdown(markdown);
   const audioFile = parsed.frontmatter.audioFile;
   const rawAudioFile = parsed.frontmatter.rawAudioFile;
+  const audiobookManifestFile = parsed.frontmatter.audiobookManifestFile;
 
   await fs.unlink(jobFilePath);
   await deleteListeningReview(jobId);
@@ -132,6 +164,7 @@ export async function deleteJob(jobId: string) {
 
   const audioDeleted = await deleteOutput(audioFile);
   await deleteOutput(rawAudioFile);
+  await deleteOutput(audiobookManifestFile);
 
   return {
     jobId,

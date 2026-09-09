@@ -31,14 +31,15 @@ function isAlive(pid: number) {
 }
 
 async function reachable() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1500);
     const response = await fetch(`${LOCAL_URL}/gradio_api/info`, { signal: controller.signal });
-    clearTimeout(timeout);
     return response.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

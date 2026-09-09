@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_SCRIPT_CHARACTERS } from "./script-limits";
+import { MAX_SCRIPT_CHARACTERS, MAX_VOICE_DESCRIPTION_CHARACTERS } from "./script-limits";
 import { detectScriptLanguage } from "./language-utils";
 
 const referenceAudioSchema = z.object({
@@ -35,17 +35,22 @@ export const generateRequestSchema = z
     emotion: z.enum(["neutral", "calm", "energetic", "dramatic"]),
     cloneMode: z.enum(["balanced", "high_fidelity"]).optional(),
     cloneStrength: z.number().min(1, "Clone strength must be at least 1.0").max(3, "Clone strength must be at most 3.0").optional(),
-    inferenceTimesteps: z.number().int().min(4, "Timesteps must be at least 4").max(50, "Timesteps must be at most 50").optional(),
+    inferenceTimesteps: z.number().int().min(4, "Timesteps must be at least 4").max(30, "Timesteps must be at most 30").optional(),
     denoiseReference: z.boolean().optional(),
     normalizeText: z.boolean().optional(),
     referenceAudio: referenceAudioSchema.optional(),
     referenceText: z.string().trim().max(2000, "Reference transcript must be 2000 characters or fewer").optional().or(z.literal("")),
-    voiceDescription: z.string().trim().max(500, "Voice description must be 500 characters or fewer").optional().or(z.literal("")),
+    voiceDescription: z.string().trim().max(MAX_VOICE_DESCRIPTION_CHARACTERS, `Voice description must be ${MAX_VOICE_DESCRIPTION_CHARACTERS} characters or fewer`).optional().or(z.literal("")),
+    voiceIdentityKey: z.string().trim().max(200, "Voice identity key must be 200 characters or fewer").optional(),
+    npcCharacterId: z.string().regex(/^npc_[a-zA-Z0-9_-]+$/, "Invalid NPC character id").optional(),
+    npcLineId: z.string().regex(/^line_[a-zA-Z0-9_-]+$/, "Invalid NPC line id").optional(),
     voiceProfileId: z.string().regex(/^profile_[a-zA-Z0-9_-]+$/, "Invalid voice profile id").optional(),
     referenceQualityReport: referenceQualitySchema.optional(),
     approvedNormalizedScript: z.string().trim().max(MAX_SCRIPT_CHARACTERS).optional(),
     lexiconRevision: z.string().trim().max(100).optional(),
-    normalizationApproved: z.boolean().optional()
+    normalizationApproved: z.boolean().optional(),
+    productionMode: z.enum(["voice_over", "audiobook", "game_npc"]).optional(),
+    narrateChapterTitles: z.boolean().optional()
   })
   .superRefine((value, context) => {
     // Burmese scripts get the production QA layer (normalization approval + reference-quality
@@ -61,9 +66,8 @@ export const generateRequestSchema = z
         message: "Add a reference clip to clone, or a voice description to design a new voice"
       });
     }
-    // The reference transcript is intentionally NOT required: it is never sent to the model
-    // (use_prompt_text=false), because sending it makes VoxCPM speak the transcript and prepend
-    // it to the output. Audio-only cloning is clean and needs no transcript from the user.
+    // referenceText is optional metadata only: it never reaches the model (prompt-continuation
+    // makes VoxCPM speak the reference), it just anchors the local pace/consistency check.
     if (isBurmeseScript && (!value.normalizationApproved || !value.approvedNormalizedScript || !value.lexiconRevision)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,

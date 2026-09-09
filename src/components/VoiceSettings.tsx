@@ -1,10 +1,12 @@
 "use client";
 
-import { Gauge, Plus, RefreshCw, Save, Server, Settings, SlidersHorizontal, Trash2, UploadCloud, Wand2, X } from "lucide-react";
+import { Gauge, Plus, RefreshCw, Save, Server, Settings, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Wand2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { assessReferenceAudio } from "@/lib/reference-audio-quality";
+import { MAX_VOICE_DESCRIPTION_CHARACTERS } from "@/lib/script-limits";
+import { BURMESE_VOICE_DESIGN_PRESETS, getVoiceDesignPreset } from "@/lib/voice-design-presets";
 import { StatusDot, type StatusTone } from "@/components/StatusDot";
-import type { BurmeseLexiconEntry, CloneMode, ReferenceAudioPayload, ReferenceQualityReport, VoiceEmotion, VoiceProfileSummary, VoiceProvider } from "@/lib/types";
+import type { BurmeseLexiconEntry, CloneMode, ReferenceAudioPayload, ReferenceQualityReport, VoiceProfileSummary, VoiceProvider } from "@/lib/types";
 
 export type ProviderHealthStatus = "connected" | "timeout" | "rate_limited" | "unavailable" | "invalid_response";
 
@@ -28,8 +30,9 @@ interface VoiceSettingsProps {
   onVoiceModeChange: (value: "clone" | "design") => void;
   voiceDescription: string;
   onVoiceDescriptionChange: (value: string) => void;
+  selectedVoiceDesignPresetId?: string;
+  onVoiceDesignPresetChange: (id?: string) => void;
   speed: number;
-  emotion: VoiceEmotion;
   cloneMode: CloneMode;
   cloneStrength: number;
   inferenceTimesteps: number;
@@ -44,7 +47,6 @@ interface VoiceSettingsProps {
   providerHealth?: ProviderHealth;
   providerHealthLoading?: boolean;
   onSpeedChange: (value: number) => void;
-  onEmotionChange: (value: VoiceEmotion) => void;
   onCloneModeChange: (value: CloneMode) => void;
   onCloneStrengthChange: (value: number) => void;
   onInferenceTimestepsChange: (value: number) => void;
@@ -91,8 +93,9 @@ export function VoiceSettings({
   onVoiceModeChange,
   voiceDescription,
   onVoiceDescriptionChange,
+  selectedVoiceDesignPresetId,
+  onVoiceDesignPresetChange,
   speed,
-  emotion,
   cloneMode,
   cloneStrength,
   denoiseReference,
@@ -106,7 +109,6 @@ export function VoiceSettings({
   providerHealth,
   providerHealthLoading = false,
   onSpeedChange,
-  onEmotionChange,
   onCloneModeChange,
   onCloneStrengthChange,
   inferenceTimesteps,
@@ -146,6 +148,23 @@ export function VoiceSettings({
       .catch(() => undefined);
     void refreshLocalStatus();
   }, []);
+
+  useEffect(() => {
+    if (!providerHealth?.ok || providerHealth.backend !== "local") return;
+    setLocalStatus((current) => ({ ...current, configured: true, running: true, reachable: true }));
+    setEndpointNote((current) =>
+      current.startsWith("Starting local VoxCPM2") ? "Local VoxCPM2 is connected." : current,
+    );
+  }, [providerHealth]);
+
+  useEffect(() => {
+    if (!localStatus.running || localStatus.reachable) return;
+    const timer = window.setInterval(() => {
+      void refreshLocalStatus();
+      onRefreshProviderHealth?.();
+    }, 2_000);
+    return () => window.clearInterval(timer);
+  }, [localStatus.reachable, localStatus.running, onRefreshProviderHealth]);
 
   async function saveEndpoint(url: string) {
     setEndpointSaving(true);
@@ -333,11 +352,81 @@ export function VoiceSettings({
             </div>
 
             {voiceMode === "design" && (
-              <label className="grid gap-2 text-sm font-medium text-studio-muted">
-                Voice description
-                <textarea value={voiceDescription} onChange={(event) => onVoiceDescriptionChange(event.target.value)} maxLength={500} placeholder="A calm young man, warm tone, slightly slow…" className="studio-control-bg min-h-24 rounded-2xl border border-white/10 px-3 py-3 text-studio-text outline-none focus:border-studio-accent" />
-                <span className="text-xs font-normal text-studio-muted">No reference needed — VoxCPM2 creates a new voice from this description.</span>
-              </label>
+              <div className="grid gap-4">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-studio-text">
+                    <Sparkles size={15} className="text-studio-accent" /> Burmese Voice Design
+                  </div>
+                  <p className="mt-1 text-xs leading-5 text-studio-muted">Pick a ready-to-use synthetic voice, then edit its description whenever you need a custom direction.</p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {BURMESE_VOICE_DESIGN_PRESETS.map((preset) => {
+                    const selected = selectedVoiceDesignPresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onVoiceDesignPresetChange(preset.id)}
+                        aria-pressed={selected}
+                        className={`rounded-2xl border p-3 text-left transition ${
+                          selected
+                            ? "border-studio-accent bg-studio-accent/10 shadow-sm"
+                            : "studio-soft-chip-bg border-white/10 hover:border-studio-accent/45"
+                        }`}
+                      >
+                        <span className="flex items-start justify-between gap-2">
+                          <span className="text-sm font-semibold text-studio-text">{preset.name}</span>
+                          <span className="shrink-0 rounded-full border border-studio-accent/25 bg-studio-accent/10 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                            {preset.categoryLabel}
+                          </span>
+                        </span>
+                        <span className="mt-1 block text-xs leading-5 text-studio-muted">{preset.description}</span>
+                        <span className="mt-2 flex flex-wrap gap-1 text-[10px] font-semibold text-studio-muted">
+                          <span className="rounded-full border border-white/10 px-2 py-0.5">{preset.tone}</span>
+                          <span className="rounded-full border border-white/10 px-2 py-0.5">{preset.color}</span>
+                          <span className="rounded-full border border-white/10 px-2 py-0.5">{preset.rhythm}</span>
+                        </span>
+                        <span className="mt-2 block text-[11px] font-semibold text-studio-accent">Production · {preset.inferenceTimesteps} steps</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => onVoiceDesignPresetChange(undefined)}
+                    aria-pressed={!selectedVoiceDesignPresetId}
+                    className={`rounded-2xl border p-3 text-left transition ${
+                      !selectedVoiceDesignPresetId
+                        ? "border-studio-accent bg-studio-accent/10 shadow-sm"
+                        : "studio-soft-chip-bg border-white/10 hover:border-studio-accent/45"
+                    }`}
+                  >
+                  <span className="block text-sm font-semibold text-studio-text">Custom</span>
+                    <span className="mt-1 block text-xs leading-5 text-studio-muted">Describe gender, age, pitch, vocal color, rhythm, articulation and performance.</span>
+                  </button>
+                </div>
+                {selectedVoiceDesignPresetId && getVoiceDesignPreset(selectedVoiceDesignPresetId) && (
+                  <p className="rounded-2xl border border-studio-accent/25 bg-studio-accent/5 px-3 py-2 text-xs leading-5 text-studio-muted">
+                    This preset creates a new synthetic voice. It does not copy any saved profile or person.
+                  </p>
+                )}
+                <label className="grid gap-2 text-sm font-medium text-studio-muted">
+                  Voice description
+                  <textarea
+                    value={voiceDescription}
+                    onChange={(event) => {
+                      onVoiceDescriptionChange(event.target.value);
+                      onVoiceDesignPresetChange(undefined);
+                    }}
+                    maxLength={MAX_VOICE_DESCRIPTION_CHARACTERS}
+                    placeholder="A Burmese woman in her early thirties. Medium-low pitch, warm velvety color, measured rhythm, precise articulation, restrained emotional delivery…"
+                    className="studio-control-bg min-h-28 rounded-2xl border border-white/10 px-3 py-3 text-studio-text outline-none focus:border-studio-accent"
+                  />
+                  <span className="flex justify-between gap-3 text-xs font-normal text-studio-muted">
+                    <span>No reference needed. This description is the complete identity and delivery instruction sent to Voice Design.</span>
+                    <span className="shrink-0 tabular-nums">{voiceDescription.length}/{MAX_VOICE_DESCRIPTION_CHARACTERS}</span>
+                  </span>
+                </label>
+              </div>
             )}
 
             {voiceMode === "clone" && (<>
@@ -383,12 +472,6 @@ export function VoiceSettings({
               </div>
             )}
 
-            <label className="grid gap-2 text-sm font-medium text-studio-muted">
-              Reference transcript <span className="font-normal text-studio-muted">(optional)</span>
-              <textarea value={referenceText} onChange={(event) => onReferenceTextChange(event.target.value)} maxLength={2000} placeholder="Optional notes — not required to generate..." className="studio-control-bg min-h-24 rounded-2xl border border-white/10 px-3 py-3 text-studio-text outline-none focus:border-studio-accent" />
-              <span className="text-xs leading-5">Optional. Cloning uses the reference audio only — you don&apos;t need to type the transcript, and it is not sent to the model.</span>
-            </label>
-
             {referenceAudio && !selectedProfileId && (
               <div className="grid gap-2">
                 <input value={profileName} onChange={(event) => setProfileName(event.target.value)} placeholder="Optional local profile name" className="rounded-xl border border-studio-border bg-white/60 px-3 py-2 text-sm text-studio-text outline-none" />
@@ -414,6 +497,14 @@ export function VoiceSettings({
           <details className="border-t border-studio-border/40 pt-4">
             <summary className="cursor-pointer text-sm font-semibold text-studio-text">Advanced tuning</summary>
             <div className="mt-4 grid gap-4">
+              {voiceMode === "clone" && (
+                <label className="grid gap-2 text-sm font-medium text-studio-muted">
+                  Reference transcript <span className="font-normal text-studio-muted">(optional)</span>
+                  <textarea value={referenceText} onChange={(event) => onReferenceTextChange(event.target.value)} maxLength={2000} placeholder="Optional: what is spoken in the reference clip..." className="studio-control-bg min-h-20 rounded-2xl border border-white/10 px-3 py-3 text-studio-text outline-none focus:border-studio-accent" />
+                  <span className="text-xs leading-5">Never spoken and never sent to the model. Thalika only uses it to measure the reference pace so a badly-paced take can be rejected before it is accepted. Cloning works exactly the same without it.</span>
+                </label>
+              )}
+
               <label className="grid gap-2 text-sm font-medium text-studio-muted">
                 <span className="inline-flex items-center gap-2"><Wand2 size={15} /> Clone mode</span>
                 <select
@@ -448,7 +539,7 @@ export function VoiceSettings({
                 <input
                   type="range"
                   min="4"
-                  max="50"
+                  max="30"
                   step="1"
                   value={inferenceTimesteps}
                   onChange={(event) => onInferenceTimestepsChange(Number(event.target.value))}
@@ -486,10 +577,15 @@ export function VoiceSettings({
                     max="1.2"
                     step="0.1"
                     value={speed}
+                    disabled={voiceMode === "clone"}
                     onChange={(event) => onSpeedChange(Number(event.target.value))}
-                    className="accent-studio-accent"
+                    className="accent-studio-accent disabled:cursor-not-allowed disabled:opacity-40"
                   />
-                  <span className="text-xs leading-5">Public VoxCPM2 uses this as pace guidance, not an exact playback-speed transform.</span>
+                  <span className="text-xs leading-5">
+                    {voiceMode === "clone"
+                      ? "Strict clone follows the reference pace. No spoken pace instruction is injected."
+                      : "Voice Design follows the pace described in the voice prompt."}
+                  </span>
                 </label>
               </div>
             </div>
@@ -498,19 +594,6 @@ export function VoiceSettings({
 
 
 
-        <label className="grid gap-2 text-sm font-medium text-studio-muted">
-          Emotion
-          <select
-            value={emotion}
-            onChange={(event) => onEmotionChange(event.target.value as VoiceEmotion)}
-            className="studio-control-bg rounded-2xl border border-white/10 px-3 py-3 text-studio-text outline-none focus:border-studio-accent"
-          >
-            <option value="neutral">neutral</option>
-            <option value="calm">calm</option>
-            <option value="energetic">energetic</option>
-            <option value="dramatic">dramatic</option>
-          </select>
-        </label>
       </div>
 
       <button type="button" onClick={() => setLexiconOpen(true)} className="studio-soft-chip-bg mt-4 inline-flex items-center gap-2 rounded-full border border-white/10 px-3 py-2 text-xs font-semibold text-studio-text">

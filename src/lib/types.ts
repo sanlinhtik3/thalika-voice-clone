@@ -2,6 +2,7 @@ export type VoiceProvider = "voxcpm2";
 export type OutputFormat = "wav" | "mp3";
 export type VoiceEmotion = "neutral" | "calm" | "energetic" | "dramatic";
 export type CloneMode = "balanced" | "high_fidelity";
+export type ProductionMode = "voice_over" | "audiobook" | "game_npc";
 export type JobStatus = "generating" | "completed" | "failed";
 export type LanguageCode = "unknown" | "my" | "en" | "zh" | "ja" | "ko" | "yue" | "de" | "fr" | "ru" | "pt" | "es" | "it" | "mixed_supported";
 export type CapabilityLevel = "demo" | "baseline" | "production";
@@ -119,6 +120,9 @@ export interface GenerateVoiceRequest {
   cloneStrength?: number;
   inferenceTimesteps?: number;
   voiceDescription?: string;
+  voiceIdentityKey?: string;
+  npcCharacterId?: string;
+  npcLineId?: string;
   denoiseReference?: boolean;
   normalizeText?: boolean;
   referenceAudio?: ReferenceAudioPayload;
@@ -128,6 +132,8 @@ export interface GenerateVoiceRequest {
   approvedNormalizedScript?: string;
   lexiconRevision?: string;
   normalizationApproved?: boolean;
+  productionMode?: ProductionMode;
+  narrateChapterTitles?: boolean;
 }
 
 export interface GenerateVoiceInput extends GenerateVoiceRequest {
@@ -149,7 +155,18 @@ export interface GenerateVoiceResult {
   localAudioUrl?: string;
   // Optional un-mastered sibling output kept only when THALIKA_KEEP_RAW_OUTPUT is set, for A/B QA.
   rawAudioFile?: string;
+  audiobookManifestFile?: string;
+  audiobookChapters?: AudiobookChapterMarker[];
   metadata?: Record<string, string | number | boolean>;
+}
+
+export interface AudiobookChapterMarker {
+  index: number;
+  title: string;
+  startSeconds: number;
+  endSeconds: number;
+  durationSeconds: number;
+  chunkCount: number;
 }
 
 export interface ScriptRecord {
@@ -181,6 +198,11 @@ export interface JobRecord {
   normalizationChanges?: number;
   referenceQualityScore?: number;
   referenceTranscriptUsed?: boolean;
+  productionMode?: ProductionMode;
+  npcCharacterId?: string;
+  npcLineId?: string;
+  audiobookManifestFile?: string;
+  audiobookChapters?: AudiobookChapterMarker[];
   review?: ListeningReview;
   createdAt: string;
   content: string;

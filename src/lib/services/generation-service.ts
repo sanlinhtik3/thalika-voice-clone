@@ -7,6 +7,7 @@ import { RemoteProviderError } from "@/lib/providers/hf-utils";
 import { createJobId, saveJob } from "@/lib/storage/job-store";
 import { readBurmeseLexicon } from "@/lib/storage/burmese-lexicon-store";
 import { saveScript } from "@/lib/storage/script-store";
+import { getNpcVoiceAnchor } from "@/lib/storage/npc-character-store";
 import { getVoiceProfile } from "@/lib/storage/voice-profile-store";
 import type { GenerateVoiceRequest, GenerateVoiceResult, JobRecord, ProviderPreflightResult } from "@/lib/types";
 
@@ -34,7 +35,10 @@ function providerErrorMessage(error: unknown) {
 
 function formatJobContent(providerName: string, audio: GenerateVoiceResult) {
   const metadata = audio.metadata ? `\nMetadata: ${JSON.stringify(audio.metadata)}` : "";
-  return `Generated voice metadata.\n\nProvider: ${providerName}\nFormat: ${audio.format}\nAudio file: ${audio.filename}${metadata}`;
+  const audiobook = audio.audiobookManifestFile
+    ? `\nAudiobook manifest: ${audio.audiobookManifestFile}`
+    : "";
+  return `Generated voice metadata.\n\nProvider: ${providerName}\nFormat: ${audio.format}\nAudio file: ${audio.filename}${audiobook}${metadata}`;
 }
 
 // The job fields shared across every save for one generation; status/content are added per save.
@@ -84,6 +88,9 @@ async function runGeneration({ baseJob, effectiveInput, scriptId, title }: Gener
       progressMessage: "Audio generation completed.",
       audioFile: audio.filename,
       rawAudioFile: audio.rawAudioFile,
+      audiobookManifestFile: audio.audiobookManifestFile,
+      audiobookChapters: audio.audiobookChapters,
+      referenceTranscriptUsed: audio.metadata?.referenceTranscriptUsed === true,
       content: formatJobContent(provider.name, audio)
     });
   } catch (error) {
@@ -109,6 +116,30 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
       referenceText: effectiveInput.referenceText || saved.profile.referenceText,
       referenceQualityReport: effectiveInput.referenceQualityReport || saved.profile.qualityReport
     };
+  }
+  // Voice Design is creative and can change age/gender/timbre between independent calls. The
+  // first completed line for an NPC is persisted as its canonical local anchor; every later line
+  // uses isolated reference cloning so the character remains the same actor across sessions.
+  if (
+    effectiveInput.productionMode === "game_npc" &&
+    effectiveInput.npcCharacterId &&
+    !effectiveInput.referenceAudio &&
+    !effectiveInput.voiceProfileId
+  ) {
+    const anchor = await getNpcVoiceAnchor(effectiveInput.npcCharacterId);
+    if (anchor) {
+      effectiveInput = {
+        ...effectiveInput,
+        referenceAudio: anchor.referenceAudio,
+        // NPC uses reference-only cloning plus official style control. Hi-Fi prompt continuation
+        // ignores style instructions, so the anchor transcript is stored for provenance but not
+        // sent as prompt_text for dialogue acting.
+        referenceText: "",
+        cloneMode: "high_fidelity",
+        cloneStrength: 2,
+        denoiseReference: false,
+      };
+    }
   }
   // Burmese scripts get the production QA layer (pronunciation normalization + approval gate +
   // reference-quality block) automatically — keyed on the detected language, not a provider.
@@ -157,8 +188,11 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
     lexiconRevision: effectiveInput.lexiconRevision,
     normalizationChanges,
     referenceQualityScore: effectiveInput.referenceQualityReport?.score,
-    // Reference text is stored as profile notes only. The provider intentionally uses isolated
-    // reference-audio cloning, so job metadata must not claim a transcript was sent.
+    productionMode: effectiveInput.productionMode || "voice_over",
+    npcCharacterId: effectiveInput.npcCharacterId,
+    npcLineId: effectiveInput.npcLineId,
+    // The provider updates this on completion after it knows whether the selected backend supports
+    // target-only transcript conditioning. Generating/failed jobs keep the conservative false value.
     referenceTranscriptUsed: false,
     createdAt
   };

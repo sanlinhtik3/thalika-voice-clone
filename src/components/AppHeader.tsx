@@ -1,10 +1,10 @@
 "use client";
 
-import { FileText, FolderOpen, History, Mic2 } from "lucide-react";
+import { FileText, FolderOpen, Gamepad2, History, Mic2 } from "lucide-react";
 import Link from "next/link";
 
 interface AppHeaderProps {
-  activeTab: "script" | "voiceover" | "history" | "storage";
+  activeTab: "script" | "voiceover" | "npc" | "history" | "storage";
 }
 
 export function AppHeader({ activeTab }: AppHeaderProps) {
@@ -17,7 +17,7 @@ export function AppHeader({ activeTab }: AppHeaderProps) {
 
   return (
     <nav className="flex min-w-0 flex-col gap-3 rounded-[2rem] sm:flex-row sm:items-center sm:justify-start">
-      <div className="studio-card-bg grid w-full min-w-0 grid-cols-4 items-center gap-1 rounded-[1.95rem] border border-white/10 p-1 sm:flex sm:w-auto">
+      <div className="studio-card-bg grid w-full min-w-0 grid-cols-5 items-center gap-1 rounded-[1.95rem] border border-white/10 p-1 sm:flex sm:w-auto">
         <Link href="/script" className={tabClass("script")} prefetch>
           <FileText size={16} />
           Script
@@ -25,6 +25,10 @@ export function AppHeader({ activeTab }: AppHeaderProps) {
         <Link href="/" className={tabClass("voiceover")} prefetch>
           <Mic2 size={16} />
           Voice Over
+        </Link>
+        <Link href="/npc" className={tabClass("npc")} prefetch>
+          <Gamepad2 size={16} />
+          NPC
         </Link>
         <Link href="/history" className={tabClass("history")} prefetch>
           <History size={16} />

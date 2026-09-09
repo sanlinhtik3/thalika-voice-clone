@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, UploadCloud, WandSparkles } from "lucide-react";
 import { AudioPreview } from "@/components/AudioPreview";
+import { AudiobookProductionPanel } from "@/components/AudiobookProductionPanel";
 import { GenerateButton } from "@/components/GenerateButton";
 import { ScriptInput } from "@/components/ScriptInput";
 import { StatusPanel, type StudioStatus } from "@/components/StatusPanel";
@@ -13,14 +14,15 @@ import { analyzeReferenceAudio } from "@/lib/browser-reference-audio";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { MAX_SCRIPT_CHARACTERS } from "@/lib/script-limits";
+import { getVoiceDesignPreset } from "@/lib/voice-design-presets";
 import type {
   CloneMode,
   ProviderPreflightResult,
   BurmeseNormalizationResult,
   ReferenceAudioPayload,
   ReferenceQualityReport,
+  ProductionMode,
   VoiceProfileSummary,
-  VoiceEmotion,
   VoiceProvider
 } from "@/lib/types";
 
@@ -40,8 +42,9 @@ export default function Home() {
   const [title, setTitle] = useState("");
   const [script, setScript] = useState("");
   const [provider] = useState<VoiceProvider>("voxcpm2");
+  const [productionMode, setProductionMode] = useState<ProductionMode>("voice_over");
+  const [narrateChapterTitles, setNarrateChapterTitles] = useState(true);
   const [speed, setSpeed] = useState(1);
-  const [emotion, setEmotion] = useState<VoiceEmotion>("calm");
   const [cloneMode, setCloneMode] = useState<CloneMode>("high_fidelity");
   // VoxCPM2's cfg_value sweet spot is ~2.0; higher over-adheres to the prompt and sounds more
   // robotic/over-articulated. Default to the model-recommended value; the slider still goes to 3.0.
@@ -51,6 +54,7 @@ export default function Home() {
   // Clone (from a reference clip) vs Design (create a new voice from a text description, no reference).
   const [voiceMode, setVoiceMode] = useState<"clone" | "design">("clone");
   const [voiceDescription, setVoiceDescription] = useState("");
+  const [selectedVoiceDesignPresetId, setSelectedVoiceDesignPresetId] = useState<string | undefined>();
   const [denoiseReference, setDenoiseReference] = useState(false);
   const [normalizeText, setNormalizeText] = useState(true);
   const [status, setStatus] = useState<StudioStatus>("idle");
@@ -70,6 +74,7 @@ export default function Home() {
   const [providerHealthLoading, setProviderHealthLoading] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const loadedDraftRef = useRef(false);
+  const generationRequestInFlightRef = useRef(false);
 
   // Burmese scripts automatically get the production QA layer (pronunciation normalization +
   // approval gate). The trigger is the detected language, not a separate provider selection.
@@ -229,6 +234,15 @@ export default function Home() {
     }
   }
 
+  function selectVoiceDesignPreset(id: string | undefined) {
+    const preset = getVoiceDesignPreset(id);
+    setSelectedVoiceDesignPresetId(preset?.id);
+    if (!preset) return;
+    setVoiceDescription(preset.prompt);
+    setSpeed(preset.speed);
+    setInferenceTimesteps(preset.inferenceTimesteps);
+  }
+
   function selectProfile(id: string) {
     setSelectedProfileId(id);
     setReferenceAudio(undefined);
@@ -282,6 +296,7 @@ export default function Home() {
   }
 
   async function generateAudio() {
+    if (generationRequestInFlightRef.current) return;
     const preflight = preflightProvider({
       provider,
       script,
@@ -297,6 +312,7 @@ export default function Home() {
       setStatus("failed");
       return;
     }
+    generationRequestInFlightRef.current = true;
     setStatus("saving");
     setError("");
     setAudioResult(undefined);
@@ -312,7 +328,9 @@ export default function Home() {
           provider,
           format: "wav",
           speed,
-          emotion,
+          // VoxCPM2 has no dedicated emotion enum. Clone delivery comes from the reference;
+          // Voice Design delivery comes from its description. Keep legacy job metadata stable.
+          emotion: "neutral",
           cloneMode,
           cloneStrength,
           inferenceTimesteps,
@@ -325,7 +343,9 @@ export default function Home() {
           referenceQualityReport,
           approvedNormalizedScript: normalization?.normalizedScript,
           lexiconRevision: normalization?.lexiconRevision,
-          normalizationApproved
+          normalizationApproved,
+          productionMode,
+          narrateChapterTitles
         })
       });
       const data = await response.json();
@@ -344,7 +364,10 @@ export default function Home() {
         if (Date.now() > deadline) {
           throw new Error("Generation is taking unusually long. Check the History tab for this job.");
         }
-        await new Promise((resolve) => setTimeout(resolve, 1300));
+        // Rendering progress while the tab is hidden has no user value. Poll slowly in the
+        // background, then return to responsive updates as soon as the user comes back.
+        const pollDelayMs = document.visibilityState === "hidden" ? 8_000 : 1_300;
+        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
 
         let job: {
           status?: string;
@@ -388,6 +411,8 @@ export default function Home() {
       setError(caught instanceof Error ? caught.message : "Generation failed");
       setStatus("failed");
       setProgress(undefined);
+    } finally {
+      generationRequestInFlightRef.current = false;
     }
   }
 
@@ -473,8 +498,17 @@ export default function Home() {
               title={title}
               script={script}
               error={scriptError}
+              helperText={productionMode === "audiobook" ? "Use # or ## headings to create navigable audiobook chapters." : undefined}
               onTitleChange={setTitle}
               onScriptChange={setScript}
+            />
+            <AudiobookProductionPanel
+              mode={productionMode}
+              title={title}
+              script={script}
+              narrateChapterTitles={narrateChapterTitles}
+              onModeChange={setProductionMode}
+              onNarrateChapterTitlesChange={setNarrateChapterTitles}
             />
             {isBurmeseScript && (
               <NormalizationApprovalPanel result={normalization} loading={normalizationLoading} approved={normalizationApproved} onRefresh={() => void refreshNormalization()} onApprove={() => setNormalizationApproved(true)} />
@@ -488,8 +522,9 @@ export default function Home() {
               onVoiceModeChange={setVoiceMode}
               voiceDescription={voiceDescription}
               onVoiceDescriptionChange={setVoiceDescription}
+              selectedVoiceDesignPresetId={selectedVoiceDesignPresetId}
+              onVoiceDesignPresetChange={selectVoiceDesignPreset}
               speed={speed}
-              emotion={emotion}
               cloneMode={cloneMode}
               cloneStrength={cloneStrength}
               inferenceTimesteps={inferenceTimesteps}
@@ -505,7 +540,6 @@ export default function Home() {
               providerHealth={providerHealth}
               providerHealthLoading={providerHealthLoading}
               onSpeedChange={setSpeed}
-              onEmotionChange={setEmotion}
               onCloneModeChange={setCloneMode}
               onCloneStrengthChange={setCloneStrength}
               onDenoiseReferenceChange={setDenoiseReference}
@@ -522,6 +556,8 @@ export default function Home() {
               disabled={generateDisabled || capabilityDisabled}
               loading={isGenerating}
               disabledReason={disabledReason}
+              label={productionMode === "audiobook" ? "Generate Audiobook" : "Generate Local Audio"}
+              loadingLabel={productionMode === "audiobook" ? "Generating Audiobook..." : "Generating..."}
               onClick={generateAudio}
             />
             <StatusPanel status={status} error={error} completedChunks={progress?.completed} totalChunks={progress?.total} progressMessage={progress?.message} />
