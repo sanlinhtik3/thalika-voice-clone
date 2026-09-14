@@ -1,6 +1,7 @@
 "use client";
 
-import { CheckCircle2, Loader2, Radio, SquareSlash, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, Play, Radio, SquareSlash, XCircle } from "lucide-react";
+import { formatDurationEstimate } from "@/lib/format-duration";
 
 export type StudioStatus = "idle" | "saving" | "generating" | "completed" | "failed" | "cancelled";
 
@@ -10,6 +11,12 @@ interface StatusPanelProps {
   completedChunks?: number;
   totalChunks?: number;
   progressMessage?: string;
+  /** Seconds left, from the pace observed in this run (or the machine's measured throughput). */
+  etaSeconds?: number;
+  /** A stopped/failed job that left a checkpoint - offer to continue instead of starting over. */
+  resumable?: { completedChunks: number; totalChunks: number };
+  resuming?: boolean;
+  onResume?: () => void;
 }
 
 const labels: Record<StudioStatus, string> = {
@@ -21,7 +28,7 @@ const labels: Record<StudioStatus, string> = {
   cancelled: "Cancelled"
 };
 
-export function StatusPanel({ status, error, completedChunks, totalChunks, progressMessage }: StatusPanelProps) {
+export function StatusPanel({ status, error, completedChunks, totalChunks, progressMessage, etaSeconds, resumable, resuming, onResume }: StatusPanelProps) {
   const Icon = status === "completed" ? CheckCircle2 : status === "failed" ? XCircle : status === "cancelled" ? SquareSlash : status === "idle" ? Radio : Loader2;
   const total = totalChunks ?? 0;
   const completed = completedChunks ?? 0;
@@ -61,6 +68,24 @@ export function StatusPanel({ status, error, completedChunks, totalChunks, progr
       </p>
       {showProgress && (
         <ChunkProgress completed={completed} total={total} percent={percent} failed={status === "failed"} />
+      )}
+      {status === "generating" && etaSeconds !== undefined && etaSeconds > 0 && (
+        <p className="mt-2 text-xs text-studio-muted">About {formatDurationEstimate(etaSeconds)} left</p>
+      )}
+      {(status === "failed" || status === "cancelled") && resumable && onResume && (
+        <button
+          type="button"
+          onClick={onResume}
+          disabled={resuming}
+          className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-[1.4rem] bg-studio-accent px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          <Play size={15} />
+          {resuming
+            ? "Resuming..."
+            : resumable.completedChunks > 0
+              ? `Resume from segment ${resumable.completedChunks + 1} of ${resumable.totalChunks} (keeps ${resumable.completedChunks} done)`
+              : "Resume"}
+        </button>
       )}
     </section>
   );

@@ -143,6 +143,8 @@ export interface GenerateVoiceInput extends GenerateVoiceRequest {
   // Aborted when the user cancels. Threaded into every remote call so cancelling stops the
   // in-flight inference instead of waiting for the current chunk to finish.
   signal?: AbortSignal;
+  // Continue this job from its checkpointed takes instead of starting over.
+  resume?: boolean;
 }
 
 export interface GenerationProgress {

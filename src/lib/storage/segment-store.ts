@@ -19,11 +19,28 @@ export interface StoredSegment {
   chapterChunkCount?: number;
 }
 
+export interface PlannedSegment {
+  text: string;
+  pauseAfterMs: number;
+}
+
 export interface SegmentManifest {
   version: 1;
+  /**
+   * "in_progress" while chunks are still being rendered - every accepted take is checkpointed here
+   * as it lands, so a crash, restart or Stop at chunk 20 of 24 keeps the first 19 and the job can
+   * resume from chunk 20. "complete" once the master has been built.
+   */
+  status?: "in_progress" | "complete";
   stem: string;
   jobId: string;
   masterFile: string;
+  /** The full chunk plan, so a resume can prove it is continuing the same generation. */
+  plan?: PlannedSegment[];
+  /** The effective (normalized, approved) script and job-level settings a resume needs. */
+  script?: string;
+  productionMode?: string;
+  consistencySeed?: number;
   title?: string;
   createdAt: string;
   /** Everything needed to render ONE chunk again exactly as it was rendered the first time. */
@@ -85,6 +102,11 @@ export async function deleteSegmentDir(stem: string) {
   }
 }
 
+/** Every generation's files are named after its job, so a failed job can find its checkpoint. */
+export function stemForJob(jobId: string) {
+  return `voice_${jobId.replace(/^job_/, "")}`;
+}
+
 /** Master filename -> its stem, so a job record alone is enough to find its segments. */
 export function stemFromMasterFile(masterFile: string) {
   return masterFile.replace(/\.wav$/i, "");
@@ -120,4 +142,24 @@ export async function pruneSegmentDirs(keep = segmentRetention(), directory = ou
   } catch {
     return [];
   }
+}
+
+function mimeTypeForFile(filename: string) {
+  const extension = path.extname(filename).toLowerCase();
+  if (extension === ".mp3") return "audio/mpeg";
+  if (extension === ".m4a" || extension === ".mp4") return "audio/mp4";
+  return "audio/wav";
+}
+
+/** The reference clip a checkpoint was rendered with, as the payload the provider expects. */
+export async function readCheckpointReference(manifest: SegmentManifest) {
+  if (!manifest.voice.referenceFile) return undefined;
+  const bytes = await fs.readFile(path.join(segmentDirPath(manifest.stem), manifest.voice.referenceFile));
+  const mimeType = manifest.voice.referenceMimeType || mimeTypeForFile(manifest.voice.referenceFile);
+  return {
+    dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`,
+    filename: manifest.voice.referenceFilename || manifest.voice.referenceFile,
+    mimeType,
+    size: bytes.length,
+  };
 }

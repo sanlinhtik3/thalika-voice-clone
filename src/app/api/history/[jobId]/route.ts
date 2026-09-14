@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { cancelGeneration } from "@/lib/services/generation-control";
-import { reconcileJob } from "@/lib/services/generation-service";
+import { reconcileJob, resumableFrom } from "@/lib/services/generation-service";
 import { deleteJob, getJob } from "@/lib/storage/job-store";
 
 export const runtime = "nodejs";
@@ -22,6 +22,8 @@ export async function GET(_request: Request, context: { params: Promise<{ jobId:
     audioFile: job.audioFile,
     audioUrl: job.audioFile ? `/api/audio/${job.audioFile}` : undefined,
     error: job.error,
+    // Set when a failed/stopped job left a checkpoint: how far it got, so the UI can offer Resume.
+    resumable: (await resumableFrom(job)) ?? null,
     provider: job.provider,
     createdAt: job.createdAt
   });

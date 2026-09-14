@@ -17,6 +17,7 @@ interface HistoryJob {
   completedChunks?: number;
   totalChunks?: number;
   progressMessage?: string;
+  resumable?: { completedChunks: number; totalChunks: number } | null;
   review?: ListeningReview;
   productionMode?: ProductionMode;
   audiobookManifestFile?: string;
@@ -27,8 +28,10 @@ interface HistoryPanelProps {
   jobs: HistoryJob[];
   deletingJobId?: string;
   cancellingJobId?: string;
+  resumingJobId?: string;
   onDelete: (job: HistoryJob) => void;
   onCancel?: (job: HistoryJob) => void;
+  onResume?: (job: HistoryJob) => void;
   onReviewSaved?: () => void;
 }
 
@@ -307,7 +310,7 @@ function SegmentEditor({ jobId, onMasterRebuilt }: { jobId: string; onMasterRebu
   );
 }
 
-export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, onDelete, onCancel, onReviewSaved }: HistoryPanelProps) {
+export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, resumingJobId, onDelete, onCancel, onResume, onReviewSaved }: HistoryPanelProps) {
   const [reviewJob, setReviewJob] = useState<HistoryJob | undefined>();
   const [review, setReview] = useState({ speakerSimilarity: 4, burmesePronunciation: 4, naturalness: 4, noise: 4, approval: "review_needed" as "approved" | "review_needed", notes: "" });
   const [reviewError, setReviewError] = useState("");
@@ -382,6 +385,19 @@ export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, onDelete, o
                 {job.audioFile && (
                   <button type="button" onClick={() => openReview(job)} className="inline-flex items-center gap-1 rounded-full border border-studio-border px-2 py-1 text-xs font-semibold text-studio-text">
                     <Star size={13} /> Review
+                  </button>
+                )}
+                {job.resumable && onResume && job.status !== "generating" && (
+                  <button
+                    type="button"
+                    onClick={() => onResume(job)}
+                    disabled={resumingJobId === job.id}
+                    className="inline-flex items-center gap-1 rounded-full border border-studio-accent/60 px-2 py-1 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`Resume ${job.title} from segment ${job.resumable.completedChunks + 1}`}
+                    title={`${job.resumable.completedChunks} of ${job.resumable.totalChunks} segments are already done and will be kept`}
+                  >
+                    <Play size={13} />
+                    {resumingJobId === job.id ? "Resuming" : `Resume ${job.resumable.completedChunks}/${job.resumable.totalChunks}`}
                   </button>
                 )}
                 {job.status === "generating" && onCancel && (

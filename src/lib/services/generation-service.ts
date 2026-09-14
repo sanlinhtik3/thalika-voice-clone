@@ -1,13 +1,13 @@
 import fs from "node:fs/promises";
 import { localIsoString, outputsDir, safeJoin } from "@/lib/file-utils";
-import { deleteSegmentDir, stemFromMasterFile } from "@/lib/storage/segment-store";
+import { deleteSegmentDir, readCheckpointReference, readSegmentManifest, stemForJob, stemFromMasterFile } from "@/lib/storage/segment-store";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
 import { toUnicodeBurmese } from "@/lib/zawgyi";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { getProvider } from "@/lib/providers";
 import { RemoteProviderError } from "@/lib/providers/hf-utils";
-import { createJobId, jobExists, saveJob } from "@/lib/storage/job-store";
+import { createJobId, getJob, jobExists, saveJob } from "@/lib/storage/job-store";
 import { readBurmeseLexicon } from "@/lib/storage/burmese-lexicon-store";
 import { saveScript } from "@/lib/storage/script-store";
 import { getNpcVoiceAnchor } from "@/lib/storage/npc-character-store";
@@ -290,4 +290,73 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
     format: effectiveInput.format,
     createdAt
   };
+}
+
+export class ResumeError extends Error {}
+
+/** A stopped or failed job with a checkpoint on disk can continue instead of starting over. */
+export async function resumableFrom(job: Pick<JobRecord, "id" | "status">) {
+  if (job.status !== "failed" && job.status !== "cancelled") return undefined;
+  const manifest = await readSegmentManifest(stemForJob(job.id));
+  if (!manifest || manifest.status !== "in_progress" || !manifest.script || !manifest.plan?.length) return undefined;
+  return { completedChunks: manifest.segments.length, totalChunks: manifest.plan.length };
+}
+
+/**
+ * Continues a failed/stopped job from its checkpoint: the finished takes are reused as-is and only
+ * the remaining chunks are rendered. Everything is rebuilt from the checkpoint - the normalized,
+ * already-approved script, the reference clip and every voice setting - so the continuation is the
+ * same generation, not a new one with today's settings.
+ */
+export async function resumeVoiceGeneration(jobId: string) {
+  const job = await getJob(jobId);
+  if (!job) throw new ResumeError("History item not found.");
+  const resumable = await resumableFrom(job);
+  if (!resumable) throw new ResumeError("This job has no checkpoint to resume. Generate it again.");
+  if (isGenerationRunning(jobId)) throw new ResumeError("This job is already running.");
+
+  const manifest = (await readSegmentManifest(stemForJob(jobId)))!;
+  const referenceAudio = await readCheckpointReference(manifest);
+  const effectiveInput: GenerateVoiceRequest & { resume: true } = {
+    title: job.title,
+    script: manifest.script!,
+    provider: "voxcpm2",
+    format: "wav",
+    speed: job.speed,
+    emotion: job.emotion,
+    cloneMode: manifest.voice.cloneMode as GenerateVoiceRequest["cloneMode"],
+    cloneStrength: manifest.voice.cloneStrength,
+    inferenceTimesteps: manifest.voice.inferenceTimesteps,
+    normalizeText: manifest.voice.normalizeText,
+    denoiseReference: manifest.voice.denoiseReference,
+    referenceAudio,
+    voiceDescription: manifest.voice.voiceDescription,
+    productionMode: (manifest.productionMode || job.productionMode || "voice_over") as GenerateVoiceRequest["productionMode"],
+    narrateChapterTitles: manifest.voice.narrateChapterTitles,
+    npcCharacterId: job.npcCharacterId,
+    npcLineId: job.npcLineId,
+    voiceProfileId: job.voiceProfileId,
+    resume: true
+  };
+
+  const { review: _review, status: _status, content: _content, error: _error, ...record } = job;
+  const baseJob: BaseJob = { ...record, createdAt: job.createdAt };
+  const controller = registerGeneration(jobId);
+  await saveJob({
+    ...baseJob,
+    status: "generating",
+    completedChunks: resumable.completedChunks,
+    totalChunks: resumable.totalChunks,
+    progressMessage: `Resuming at audio segment ${resumable.completedChunks + 1} of ${resumable.totalChunks}.`,
+    content: "Generation is in progress."
+  });
+  void runGeneration({
+    baseJob,
+    effectiveInput,
+    scriptId: job.scriptId,
+    title: job.title,
+    signal: controller.signal
+  }).catch(() => undefined);
+
+  return { jobId, status: "generating" as const, ...resumable };
 }

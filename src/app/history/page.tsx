@@ -18,6 +18,7 @@ interface HistoryJob {
   completedChunks?: number;
   totalChunks?: number;
   progressMessage?: string;
+  resumable?: { completedChunks: number; totalChunks: number } | null;
   review?: ListeningReview;
   productionMode?: ProductionMode;
   audiobookManifestFile?: string;
@@ -28,6 +29,7 @@ export default function HistoryPage() {
   const [jobs, setJobs] = useState<HistoryJob[]>([]);
   const [deletingJobId, setDeletingJobId] = useState<string | undefined>();
   const [cancellingJobId, setCancellingJobId] = useState<string | undefined>();
+  const [resumingJobId, setResumingJobId] = useState<string | undefined>();
 
   const loadHistory = useCallback(async () => {
     const response = await fetch("/api/history", { cache: "no-store" });
@@ -87,6 +89,20 @@ export default function HistoryPage() {
     }
   }
 
+  async function resumeHistoryJob(job: HistoryJob) {
+    setResumingJobId(job.id);
+    try {
+      const response = await fetch(`/api/history/${encodeURIComponent(job.id)}/resume`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "Could not resume this job");
+      await loadHistory();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Could not resume this job");
+    } finally {
+      setResumingJobId(undefined);
+    }
+  }
+
   async function cancelHistoryJob(job: HistoryJob) {
     if (!window.confirm("Stop this generation? Any segments already rendered are discarded.")) return;
     setCancellingJobId(job.id);
@@ -118,8 +134,10 @@ export default function HistoryPage() {
         jobs={jobs}
         deletingJobId={deletingJobId}
         cancellingJobId={cancellingJobId}
+        resumingJobId={resumingJobId}
         onDelete={deleteHistoryJob}
         onCancel={cancelHistoryJob}
+        onResume={resumeHistoryJob}
         onReviewSaved={() => void loadHistory()}
       />
     </StudioPageShell>

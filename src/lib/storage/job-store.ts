@@ -3,7 +3,7 @@ import { ensureDataDirs, idStamp, localIsoString, readMarkdownFiles, safeJoin, j
 import { parseMarkdown, serializeMarkdown, toNumber } from "../markdown-utils";
 import type { AudiobookChapterMarker, JobRecord, JobStatus, OutputFormat, ProductionMode, VoiceEmotion } from "../types";
 import { deleteListeningReview, readListeningReview } from "./listening-review-store";
-import { deleteSegmentDir, stemFromMasterFile } from "./segment-store";
+import { deleteSegmentDir, stemForJob, stemFromMasterFile } from "./segment-store";
 
 export function createJobId() {
   return `job_${idStamp()}`;
@@ -193,8 +193,10 @@ export async function deleteJob(jobId: string) {
     }
   };
 
-  // The sidecar directory of stored takes belongs to this job; it must go with it.
+  // The sidecar directory of stored takes belongs to this job; it must go with it. A failed or
+  // stopped job has no audio file but may still hold a resumable checkpoint named after the job.
   if (audioFile) await deleteSegmentDir(stemFromMasterFile(audioFile));
+  await deleteSegmentDir(stemForJob(jobId));
   const audioDeleted = await deleteOutput(audioFile);
   await deleteOutput(rawAudioFile);
   await deleteOutput(audiobookManifestFile);

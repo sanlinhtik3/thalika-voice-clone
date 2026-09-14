@@ -13,7 +13,9 @@ import { NormalizationApprovalPanel } from "@/components/NormalizationApprovalPa
 import { analyzeReferenceAudio } from "@/lib/browser-reference-audio";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { preflightProvider } from "@/lib/provider-capabilities";
-import { MAX_SCRIPT_CHARACTERS } from "@/lib/script-limits";
+import { MAX_SCRIPT_CHARACTERS, REMOTE_TTS_CHUNK_POLICY } from "@/lib/script-limits";
+import { countSpeechGraphemes } from "@/lib/script-chunker";
+import { formatDurationEstimate } from "@/lib/format-duration";
 import { getVoiceDesignPreset } from "@/lib/voice-design-presets";
 import type {
   CloneMode,
@@ -60,6 +62,19 @@ export default function Home() {
   const [status, setStatus] = useState<StudioStatus>("idle");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<{ completed: number; total: number; message: string } | undefined>();
+  // Measured wall-clock seconds per second of audio on THIS computer (from its generation log).
+  const [realTimeFactor, setRealTimeFactor] = useState<number | null>(null);
+  // First progress point observed for the running job; the ETA extrapolates from it.
+  const paceAnchorRef = useRef<{ completed: number; at: number } | undefined>(undefined);
+  const [etaSeconds, setEtaSeconds] = useState<number | undefined>();
+  const [resumable, setResumable] = useState<{ jobId: string; completedChunks: number; totalChunks: number } | undefined>();
+  const [resuming, setResuming] = useState(false);
+  // followJob reads these through refs so its identity stays stable: it is a dependency of the
+  // resume-on-mount effect, which would otherwise re-run (and refetch history) on every keystroke.
+  const scriptRef = useRef(script);
+  scriptRef.current = script;
+  const realTimeFactorRef = useRef(realTimeFactor);
+  realTimeFactorRef.current = realTimeFactor;
   const [audioResult, setAudioResult] = useState<AudioResult | undefined>();
   const [referenceAudio, setReferenceAudio] = useState<ReferenceAudioPayload | undefined>();
   const [referenceAudioError, setReferenceAudioError] = useState("");
@@ -303,12 +318,15 @@ export default function Home() {
   const followJob = useCallback(
     async (jobId: string) => {
       setActiveJobId(jobId);
-      const deadline = Date.now() + 40 * 60 * 1000;
+      setResumable(undefined);
+      paceAnchorRef.current = undefined;
+      setEtaSeconds(undefined);
 
+      // No client-side deadline. A long script legitimately runs for hours (measured ~3x real time
+      // on this class of machine), and the old 40-minute cutoff declared failure while the job was
+      // still rendering. The job settles itself: provider timeouts fail a hung request, the server
+      // marks a job whose process died as interrupted, and Stop is always available.
       for (;;) {
-        if (Date.now() > deadline) {
-          throw new Error("Generation is taking unusually long. Check the History tab for this job.");
-        }
         // Rendering progress while the tab is hidden has no user value. Poll slowly in the
         // background, then return to responsive updates as soon as the user comes back.
         const pollDelayMs = document.visibilityState === "hidden" ? 8_000 : 1_300;
@@ -324,6 +342,7 @@ export default function Home() {
           provider?: string;
           createdAt?: string;
           error?: string;
+          resumable?: { completedChunks: number; totalChunks: number } | null;
         };
         try {
           const poll = await fetch(`/api/history/${jobId}`, { cache: "no-store" });
@@ -334,7 +353,22 @@ export default function Home() {
         }
 
         if (typeof job.totalChunks === "number" && job.totalChunks > 0) {
-          setProgress({ completed: job.completedChunks ?? 0, total: job.totalChunks, message: job.progressMessage ?? "" });
+          const completed = job.completedChunks ?? 0;
+          setProgress({ completed, total: job.totalChunks, message: job.progressMessage ?? "" });
+          // ETA from the pace observed in this run once a segment has finished; until then, the
+          // machine's measured real-time factor applied to the remaining share of the script.
+          const now = Date.now();
+          if (!paceAnchorRef.current || completed < paceAnchorRef.current.completed) {
+            paceAnchorRef.current = { completed, at: now };
+          }
+          const anchor = paceAnchorRef.current;
+          if (completed > anchor.completed) {
+            const secondsPerSegment = (now - anchor.at) / 1000 / (completed - anchor.completed);
+            setEtaSeconds(secondsPerSegment * (job.totalChunks - completed));
+          } else if (realTimeFactorRef.current) {
+            const audioSeconds = countSpeechGraphemes(scriptRef.current) / REMOTE_TTS_CHUNK_POLICY.estimatedSpeechGraphemesPerSecond;
+            setEtaSeconds(audioSeconds * realTimeFactorRef.current * ((job.totalChunks - completed) / job.totalChunks));
+          }
         }
 
         if (job.status === "completed" && job.audioUrl) {
@@ -348,6 +382,10 @@ export default function Home() {
           setProgress(undefined);
           return;
         }
+        if (job.status === "cancelled" || job.status === "failed") {
+          if (job.resumable) setResumable({ jobId, ...job.resumable });
+          setEtaSeconds(undefined);
+        }
         if (job.status === "cancelled") {
           setStatus("cancelled");
           setError(job.error || "Cancelled.");
@@ -360,6 +398,45 @@ export default function Home() {
     },
     [provider],
   );
+
+  const refreshThroughput = useCallback(async () => {
+    try {
+      const response = await fetch("/api/providers/voxcpm2/throughput", { cache: "no-store" });
+      const data = (await response.json()) as { realTimeFactor: number | null };
+      setRealTimeFactor(data.realTimeFactor);
+    } catch {
+      // Estimates are optional; generation works without them.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshThroughput();
+  }, [refreshThroughput]);
+
+  // Continues a stopped/failed job from its checkpoint; only the missing segments are rendered.
+  async function resumeGeneration() {
+    if (!resumable || generationRequestInFlightRef.current) return;
+    generationRequestInFlightRef.current = true;
+    setResuming(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/history/${resumable.jobId}/resume`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "Could not resume this job");
+      setStatus("generating");
+      setResuming(false);
+      await followJob(resumable.jobId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not resume this job");
+      setStatus("failed");
+    } finally {
+      setResuming(false);
+      generationRequestInFlightRef.current = false;
+      setActiveJobId("");
+      setCancelling(false);
+      void refreshThroughput();
+    }
+  }
 
   // Re-attach to a generation that survived a reload (the job runs server-side, not in this tab).
   useEffect(() => {
@@ -462,6 +539,7 @@ export default function Home() {
       generationRequestInFlightRef.current = false;
       setActiveJobId("");
       setCancelling(false);
+      void refreshThroughput();
     }
   }
 
@@ -477,6 +555,7 @@ export default function Home() {
   }
 
   const isGenerating = status === "saving" || status === "generating";
+  const scriptAudioSeconds = countSpeechGraphemes(script) / REMOTE_TTS_CHUNK_POLICY.estimatedSpeechGraphemesPerSecond;
   const isDesign = voiceMode === "design";
   const localEngineReady = providerHealth?.ok === true && providerHealth.backend === "local";
   const referenceRequirementError = isDesign
@@ -624,7 +703,22 @@ export default function Home() {
               onCancel={activeJobId ? () => void cancelGeneration() : undefined}
               cancelling={cancelling}
             />
-            <StatusPanel status={status} error={error} completedChunks={progress?.completed} totalChunks={progress?.total} progressMessage={progress?.message} />
+            {!isGenerating && !scriptError && realTimeFactor && (
+              <p className="-mt-3 px-2 text-xs text-studio-muted">
+                {formatDurationEstimate(scriptAudioSeconds)} of audio · about {formatDurationEstimate(scriptAudioSeconds * realTimeFactor)} to render on this computer
+              </p>
+            )}
+            <StatusPanel
+              status={status}
+              error={error}
+              completedChunks={progress?.completed}
+              totalChunks={progress?.total}
+              progressMessage={progress?.message}
+              etaSeconds={isGenerating ? etaSeconds : undefined}
+              resumable={!isGenerating ? resumable : undefined}
+              resuming={resuming}
+              onResume={() => void resumeGeneration()}
+            />
             <AudioPreview result={audioResult} />
           </aside>
         </div>

@@ -10,6 +10,7 @@ import { appendGenerationLog } from "../storage/generation-log";
 import { getJob, saveJob } from "../storage/job-store";
 import { deleteListeningReview } from "../storage/listening-review-store";
 import {
+  readCheckpointReference,
   readSegmentManifest,
   segmentDirPath,
   stemFromMasterFile,
@@ -24,13 +25,6 @@ export class SegmentRegenerationError extends Error {}
 // so a dev hot reload cannot drop the lock while a redo is mid-rebuild.
 const registry = globalThis as typeof globalThis & { __thalikaSegmentRedos?: Set<string> };
 const inFlight = (registry.__thalikaSegmentRedos ??= new Set<string>());
-
-function mimeTypeForFile(filename: string) {
-  const extension = path.extname(filename).toLowerCase();
-  if (extension === ".mp3") return "audio/mpeg";
-  if (extension === ".m4a" || extension === ".mp4") return "audio/mp4";
-  return "audio/wav";
-}
 
 export async function listJobSegments(jobId: string) {
   const job = await getJob(jobId);
@@ -63,18 +57,6 @@ export async function readSegmentTake(jobId: string, index: number) {
   } catch {
     return undefined;
   }
-}
-
-async function loadReferencePayload(manifest: SegmentManifest, stem: string) {
-  if (!manifest.voice.referenceFile) return undefined;
-  const bytes = await fs.readFile(path.join(segmentDirPath(stem), manifest.voice.referenceFile));
-  const mimeType = manifest.voice.referenceMimeType || mimeTypeForFile(manifest.voice.referenceFile);
-  return {
-    dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`,
-    filename: manifest.voice.referenceFilename || manifest.voice.referenceFile,
-    mimeType,
-    size: bytes.length,
-  };
 }
 
 type MasteringResult = Awaited<ReturnType<typeof masterSpeechChunks>>;
@@ -169,7 +151,7 @@ export async function regenerateSegment(jobId: string, index: number) {
   inFlight.add(stem);
   const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), "thalika-segment-"));
   try {
-    const referenceAudio = await loadReferencePayload(manifest, stem);
+    const referenceAudio = await readCheckpointReference(manifest);
     // A new seed is the whole point: the same seed would reproduce the take the user rejected.
     const nextSeed = (segment.seed + 104_729 * ((segment.regeneratedCount || 0) + 1)) & 0x7fffffff;
     await appendGenerationLog("segment_regeneration_started", { jobId, segment: index, seed: nextSeed });

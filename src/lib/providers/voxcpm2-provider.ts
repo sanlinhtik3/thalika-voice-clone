@@ -19,11 +19,14 @@ import {
 import { masterSpeechChunks, targetPausesFor } from "../audio-mastering";
 import {
   pruneSegmentDirs,
+  readSegmentManifest,
   segmentDirPath,
+  stemForJob,
   writeSegmentManifest,
+  type SegmentManifest,
   type StoredSegment,
 } from "../storage/segment-store";
-import { ensureDataDirs, idStamp, outputsDir, safeJoin, sanitizeFilename } from "../file-utils";
+import { ensureDataDirs, outputsDir, safeJoin, sanitizeFilename } from "../file-utils";
 import { REMOTE_TTS_CHUNK_POLICY } from "../script-limits";
 import {
   countSpeechGraphemes,
@@ -387,54 +390,120 @@ function diagnosticError(error: unknown) {
 
 type PlannedSpeechChunk = SpeechChunk | AudiobookSpeechChunk;
 
+function rawFileFor(index: number) {
+  return `raw-${String(index).padStart(3, "0")}.wav`;
+}
+
+function storedSegmentFor(
+  index: number,
+  chunk: PlannedSpeechChunk,
+  seed: number,
+  durationSeconds: number,
+): StoredSegment {
+  return {
+    index,
+    text: chunk.text,
+    pauseAfterMs: chunk.pauseAfterMs,
+    seed,
+    rawFile: rawFileFor(index),
+    durationSeconds,
+    paragraphIndex: chunk.paragraphIndex,
+    ...(isAudiobookSpeechChunk(chunk)
+      ? {
+          chapterIndex: chunk.chapterIndex,
+          chapterTitle: chunk.chapterTitle,
+          chapterChunkIndex: chunk.chapterChunkIndex,
+          chapterChunkCount: chunk.chapterChunkCount,
+        }
+      : {}),
+  };
+}
+
 /**
- * Copies each chunk's unprocessed take (and the reference clip) into the generation's sidecar
- * directory. This runs BEFORE mastering, which edits the chunk files in place - a redo has to start
- * from the same untouched audio or gain and fades would compound with every pass.
+ * Opens this job's checkpoint: a sidecar directory holding the reference clip, the full chunk plan
+ * and - appended as each one is accepted - the UNPROCESSED take of every chunk. Written BEFORE the
+ * first chunk renders, so a crash at chunk 20 of 24 leaves 19 recoverable takes behind instead of a
+ * temp directory that the OS eventually deletes.
+ *
+ * On resume it reopens the existing checkpoint instead, after proving the plan is identical (a
+ * changed script or chunk policy would splice audio from two different generations).
  */
-async function persistSegmentTakes(
+async function openCheckpoint(
+  input: GenerateVoiceInput,
   stem: string,
-  chunkPaths: string[],
   speechChunks: PlannedSpeechChunk[],
-  seeds: number[],
-  referenceAudio?: ReferenceAudioPayload,
-) {
+  consistencySeed: number,
+  productionMode: string,
+  narrateChapterTitles: boolean | undefined,
+): Promise<{ manifest: SegmentManifest; resumedSegments: number }> {
+  const plan = speechChunks.map((chunk) => ({ text: chunk.text, pauseAfterMs: chunk.pauseAfterMs }));
+  if (input.resume) {
+    const existing = await readSegmentManifest(stem);
+    if (!existing || existing.status === "complete") {
+      throw new RemoteProviderError("No checkpoint to resume", {
+        publicMessage: "There is nothing to resume for this job. Generate it again.",
+      });
+    }
+    if (JSON.stringify(existing.plan) !== JSON.stringify(plan)) {
+      throw new RemoteProviderError("Checkpoint plan mismatch", {
+        publicMessage: "This job's segment plan changed since it stopped, so it cannot be resumed. Generate it again.",
+      });
+    }
+    // Only a contiguous prefix of takes is trusted; anything after a gap is re-rendered.
+    const segments: StoredSegment[] = [];
+    for (const [index, segment] of [...existing.segments].sort((a, b) => a.index - b.index).entries()) {
+      if (segment.index !== index) break;
+      try {
+        await fs.access(path.join(segmentDirPath(stem), segment.rawFile));
+      } catch {
+        break;
+      }
+      segments.push(segment);
+    }
+    existing.segments = segments;
+    return { manifest: existing, resumedSegments: segments.length };
+  }
+
   const directory = segmentDirPath(stem);
   await fs.rm(directory, { recursive: true, force: true });
   await fs.mkdir(directory, { recursive: true });
 
   let referenceFile: string | undefined;
-  if (referenceAudio) {
-    const extension = path.extname(sanitizeFilename(referenceAudio.filename || "reference.wav")) || ".wav";
+  if (input.referenceAudio) {
+    const extension = path.extname(sanitizeFilename(input.referenceAudio.filename || "reference.wav")) || ".wav";
     referenceFile = `reference${extension}`;
-    await fs.writeFile(path.join(directory, referenceFile), decodeReferenceAudio(referenceAudio).bytes);
+    await fs.writeFile(path.join(directory, referenceFile), decodeReferenceAudio(input.referenceAudio).bytes);
   }
 
-  const segments: StoredSegment[] = [];
-  for (const [index, chunkPath] of chunkPaths.entries()) {
-    const rawFile = `raw-${String(index).padStart(3, "0")}.wav`;
-    await fs.copyFile(chunkPath, path.join(directory, rawFile));
-    const chunk = speechChunks[index];
-    segments.push({
-      index,
-      text: chunk.text,
-      pauseAfterMs: chunk.pauseAfterMs,
-      seed: seeds[index] ?? 0,
-      rawFile,
-      durationSeconds: measurePcm24Chunk(await fs.readFile(chunkPath)).durationSeconds,
-      paragraphIndex: chunk.paragraphIndex,
-      ...(isAudiobookSpeechChunk(chunk)
-        ? {
-            chapterIndex: chunk.chapterIndex,
-            chapterTitle: chunk.chapterTitle,
-            chapterChunkIndex: chunk.chapterChunkIndex,
-            chapterChunkCount: chunk.chapterChunkCount,
-          }
-        : {}),
-    });
-  }
-
-  return { segments, referenceFile };
+  const manifest: SegmentManifest = {
+    version: 1,
+    status: "in_progress",
+    stem,
+    jobId: input.jobId,
+    masterFile: `${stem}.wav`,
+    title: input.title,
+    createdAt: new Date().toISOString(),
+    plan,
+    script: input.script,
+    productionMode,
+    consistencySeed,
+    voice: {
+      referenceFile,
+      referenceFilename: input.referenceAudio?.filename,
+      referenceMimeType: input.referenceAudio?.mimeType,
+      voiceDescription: input.voiceDescription,
+      productionMode,
+      cloneMode: input.cloneMode || "high_fidelity",
+      cloneStrength: input.cloneStrength,
+      inferenceTimesteps: input.inferenceTimesteps,
+      normalizeText: input.normalizeText,
+      denoiseReference: input.denoiseReference,
+      narrateChapterTitles,
+    },
+    segments: [],
+  };
+  await writeSegmentManifest(manifest);
+  return { manifest, resumedSegments: 0 };
 }
 
 /**
@@ -572,15 +641,35 @@ async function generateRemote(input: GenerateVoiceInput) {
       });
     }
   }
-  const outputStem = sanitizeFilename(`voice_${idStamp()}`);
+  // Named after the job, so a failed or stopped job can always find its own checkpoint.
+  const outputStem = sanitizeFilename(stemForJob(input.jobId));
+  const segmentDir = segmentDirPath(outputStem);
   const temporaryDir = await fs.mkdtemp(path.join(os.tmpdir(), "thalika-voxcpm2-"));
   let result: GenerateVoiceResult | undefined;
 
   try {
     const audioChunkPaths: string[] = [];
-    const takeSeeds: number[] = [];
     const remoteFormats = new Set<string>();
     const acceptedTakeStats: VoiceTakeStats[] = [];
+    const { manifest: checkpoint, resumedSegments } = await openCheckpoint(
+      input,
+      outputStem,
+      speechChunks,
+      consistencySeed,
+      productionMode,
+      audiobookPlan?.narrateChapterTitles,
+    );
+    // Rebuild the running state from the takes already on disk: their paths feed the merge, and
+    // their measured stats seed the consistency check exactly as if they had just been accepted.
+    for (const segment of checkpoint.segments) {
+      const takePath = path.join(segmentDir, segment.rawFile);
+      audioChunkPaths.push(takePath);
+      acceptedTakeStats.push(buildVoiceTakeStats(segment.text, measurePcm24Chunk(await fs.readFile(takePath))));
+      remoteFormats.add("wav");
+    }
+    if (resumedSegments > 0) {
+      await appendGenerationLog("generation_resumed", { jobId: input.jobId, fromChunk: resumedSegments + 1, chunks: chunks.length });
+    }
     await appendGenerationLog("generation_started", {
       jobId: input.jobId,
       provider: "voxcpm2",
@@ -595,9 +684,11 @@ async function generateRemote(input: GenerateVoiceInput) {
       audiobookChapters: audiobookPlan?.chapters.length || 0,
     });
     await input.onProgress?.({
-      completedChunks: 0,
+      completedChunks: resumedSegments,
       totalChunks: chunks.length,
-      message: audiobookPlan
+      message: resumedSegments > 0
+        ? `Resuming at audio segment ${resumedSegments + 1} of ${chunks.length}.`
+        : audiobookPlan
         ? `Preparing ${audiobookPlan.chapters.length} chapter${audiobookPlan.chapters.length === 1 ? "" : "s"} across ${chunks.length} audio segment${chunks.length === 1 ? "" : "s"}.`
         : `Preparing ${chunks.length} audio segment${chunks.length === 1 ? "" : "s"}.`
     });
@@ -623,6 +714,7 @@ async function generateRemote(input: GenerateVoiceInput) {
     }
 
     for (const [chunkIndex, chunk] of chunks.entries()) {
+      if (chunkIndex < resumedSegments) continue;
       if (input.signal?.aborted) throw new GenerationCancelledError();
       const speechChunk = speechChunks[chunkIndex];
       const audiobookChunk = isAudiobookSpeechChunk(speechChunk) ? speechChunk : undefined;
@@ -757,11 +849,16 @@ async function generateRemote(input: GenerateVoiceInput) {
         });
       }
       acceptedTakeStats.push(selectedStats);
-      takeSeeds.push(alternateTakeSeed(consistencySeed, selectedTakeIndex));
 
-      const chunkPath = path.join(temporaryDir, `chunk-${chunkIndex}.wav`);
+      // Checkpoint: the take goes straight into the job's sidecar and the manifest is rewritten
+      // (atomically) before the next chunk starts, so it survives whatever happens next.
+      const chunkPath = path.join(segmentDir, rawFileFor(chunkIndex));
       await fs.writeFile(chunkPath, converted.wav);
       audioChunkPaths.push(chunkPath);
+      checkpoint.segments.push(
+        storedSegmentFor(chunkIndex, speechChunk, alternateTakeSeed(consistencySeed, selectedTakeIndex), selectedStats.seconds),
+      );
+      await writeSegmentManifest(checkpoint);
       remoteFormats.add(converted.remoteFormat);
       await appendGenerationLog("chunk_completed", {
         jobId: input.jobId,
@@ -813,13 +910,17 @@ async function generateRemote(input: GenerateVoiceInput) {
       );
     }
 
-    // Keep the UNPROCESSED take of every chunk before mastering touches it, so a single segment
-    // can be re-rendered later and the whole master rebuilt with mastering applied exactly once.
-    const storedSegments = await persistSegmentTakes(outputStem, audioChunkPaths, speechChunks, takeSeeds, referenceAudio);
-
+    // Mastering edits its inputs in place, and the checkpointed takes must stay unprocessed (a
+    // segment redo or a later resume re-masters from them), so it works on copies.
+    const workingPaths: string[] = [];
+    for (const [index, takePath] of audioChunkPaths.entries()) {
+      const workingPath = path.join(temporaryDir, `chunk-${index}.wav`);
+      await fs.copyFile(takePath, workingPath);
+      workingPaths.push(workingPath);
+    }
     // Mastering (trim -> level -> boundary fades -> merge -> peak) is the shared chain in
     // audio-mastering.ts; a segment redo runs the very same code over the same stored takes.
-    const mastering = await masterSpeechChunks(audioChunkPaths, speechChunks, audioFilePath);
+    const mastering = await masterSpeechChunks(workingPaths, speechChunks, audioFilePath);
     const masteredChunkDurationsSeconds = mastering.masteredChunkDurationsSeconds;
     const insertedPauses = mastering.insertedPauses;
     await appendGenerationLog("chunk_loudness_matched", {
@@ -836,28 +937,9 @@ async function generateRemote(input: GenerateVoiceInput) {
       targetPausesMilliseconds: mastering.targetPauses.join(","),
       insertedPausesMilliseconds: insertedPauses.map((value) => value.toFixed(2)).join(","),
     });
-    await writeSegmentManifest({
-      version: 1,
-      stem: outputStem,
-      jobId: input.jobId,
-      masterFile: filename,
-      title: input.title,
-      createdAt: new Date().toISOString(),
-      voice: {
-        referenceFile: storedSegments.referenceFile,
-        referenceFilename: input.referenceAudio?.filename,
-        referenceMimeType: input.referenceAudio?.mimeType,
-        voiceDescription: input.voiceDescription,
-        productionMode,
-        cloneMode: input.cloneMode || "high_fidelity",
-        cloneStrength: input.cloneStrength,
-        inferenceTimesteps: input.inferenceTimesteps,
-        normalizeText: input.normalizeText,
-        denoiseReference: input.denoiseReference,
-        narrateChapterTitles: audiobookPlan?.narrateChapterTitles,
-      },
-      segments: storedSegments.segments,
-    });
+    checkpoint.status = "complete";
+    checkpoint.masterFile = filename;
+    await writeSegmentManifest(checkpoint);
     const pruned = await pruneSegmentDirs();
     if (pruned.length) {
       await appendGenerationLog("segment_takes_pruned", { jobId: input.jobId, removed: pruned.join(",") });
