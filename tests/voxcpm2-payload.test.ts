@@ -78,3 +78,18 @@ test("Game NPC reference cloning keeps the anchor and sends concise Style Contro
   assert.equal(data[4], "");
   assert.equal(data[5], 2);
 });
+
+test("the model's English-only number normalizer is never applied to Burmese text", () => {
+  // Measured: VoxCPM's normalizer turned "၂၀၂၄" into "two thousand and twenty-four".
+  const burmese = buildVoxCPM2GenerateData({ ...input, normalizeText: true }, "/tmp/reference.wav", "၂၀၂၄ ခုနှစ်မှာ တက်ခဲ့တယ်။", true, 1);
+  assert.equal(burmese[6], false);
+
+  const english = buildVoxCPM2GenerateData({ ...input, normalizeText: true }, "/tmp/reference.wav", "It rose 25% in 2024.", true, 1);
+  assert.equal(english[6], true);
+
+  const russian = buildVoxCPM2GenerateData({ ...input, normalizeText: true }, "/tmp/reference.wav", "Цена выросла на 25%.", true, 1);
+  assert.equal(russian[6], false, "Cyrillic would also be spelled in English");
+
+  const userOff = buildVoxCPM2GenerateData({ ...input, normalizeText: false }, "/tmp/reference.wav", "It rose in 2024.", true, 1);
+  assert.equal(userOff[6], false);
+});

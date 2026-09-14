@@ -195,6 +195,17 @@ async function uploadReferenceAudio(
   return parseUploadResponse(json);
 }
 
+// VoxCPM's normalizer is Chinese-or-English only: text without a Han character goes through the
+// English normalizer, which spells every number in English - including Myanmar numerals, since
+// Python's isdigit() accepts them. It is only safe when every letter is Latin or Han. Burmese
+// numbers are spelled out by Thalika's own Burmese normalizer instead.
+export function modelTextNormalizerApplies(text: string) {
+  for (const match of text.matchAll(/\p{L}/gu)) {
+    if (!/\p{Script=Latin}|\p{Script=Han}/u.test(match[0])) return false;
+  }
+  return true;
+}
+
 // A submission (POST) enqueues remote inference and returns an event id; the result (GET)
 // only reads that queued job's output. Retrying the POST starts a *new* inference, so the
 // two stages need different retry policies — see shouldRetrySubmit and the staged retries below.
@@ -212,7 +223,8 @@ export function buildVoxCPM2GenerateData(
   // keeps the lower, more natural value. The user's slider still overrides both.
   const cloneStrength = Math.min(3, Math.max(1, input.cloneStrength ?? (cloneMode === "high_fidelity" ? 2.5 : 1.7)));
   const denoiseReference = input.denoiseReference ?? false;
-  const normalizeText = input.normalizeText ?? true;
+  // The user's toggle only means "use the model's normalizer where it is correct".
+  const normalizeText = (input.normalizeText ?? true) && modelTextNormalizerApplies(scriptChunk);
   // NEVER send prompt_wav_path/prompt_text. VoxCPM's prompt-continuation mode speaks the prompt
   // transcript BEFORE the target text, which surfaces as the reference clip leaking into the
   // output. Measured against the local server (28-character target, 21.8s reference):

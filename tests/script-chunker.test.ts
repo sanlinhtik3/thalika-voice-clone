@@ -84,3 +84,29 @@ test("adaptive chunking only hard-splits a sentence that exceeds the maximum dur
   assert.deepEqual(chunks.map((chunk) => countSpeechGraphemes(chunk.text)), [60, 60, 5]);
   assert.equal(chunks.map((chunk) => chunk.text).join(""), "က".repeat(125));
 });
+
+test("decimals, grouped numbers, times and URLs are never split or re-spaced", () => {
+  const policy = {
+    minimumSeconds: 1,
+    targetSeconds: 1.5,
+    softMaximumSeconds: 2,
+    hardMaximumSeconds: 60,
+    estimatedSpeechGraphemesPerSecond: 12.5,
+  };
+  for (const token of ["$3.5", "1,250.75", "3:15", "example.com", "v2.1.0"]) {
+    const script = `ဈေးနှုန်းက ${token} ဖြစ်တယ်။ နောက်တစ်ကြောင်း ဖြစ်တယ်။`;
+    const joined = splitScriptForAdaptiveSpeech(script, policy).map((chunk) => chunk.text).join(" ");
+    assert.ok(joined.includes(token), `"${token}" must survive intact, got: ${joined}`);
+  }
+});
+
+test("a Latin full stop followed by a space still ends a sentence", () => {
+  const chunks = splitScriptForAdaptiveSpeech("First sentence here. Second sentence here.", {
+    minimumSeconds: 0.1,
+    targetSeconds: 0.2,
+    softMaximumSeconds: 0.3,
+    hardMaximumSeconds: 60,
+    estimatedSpeechGraphemesPerSecond: 12.5,
+  });
+  assert.deepEqual(chunks.map((chunk) => chunk.text), ["First sentence here.", "Second sentence here."]);
+});

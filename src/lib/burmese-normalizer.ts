@@ -1,3 +1,4 @@
+import { spellOutBurmeseNumbers } from "./burmese-numbers";
 import type { BurmeseLexiconEntry, BurmeseNormalizationChange, BurmeseNormalizationResult } from "./types";
 
 function escapeRegExp(value: string) {
@@ -49,6 +50,18 @@ export function normalizeBurmeseScript(script: string, entries: BurmeseLexiconEn
       spoken: entry.spoken,
       reason: entry.note || "Local pronunciation lexicon"
     });
+  }
+
+  // Numbers are spelled out AFTER the lexicon, so an entry that contains digits ("COVID-19",
+  // "4G") still wins over the generic reading. Doing it here, rather than inside the provider,
+  // puts every reading in the pronunciation preview the user approves.
+  const numbers = spellOutBurmeseNumbers(normalizedScript);
+  normalizedScript = numbers.text;
+  const seen = new Set<string>();
+  for (const replacement of numbers.replacements) {
+    if (seen.has(replacement.source)) continue;
+    seen.add(replacement.source);
+    changes.push({ source: replacement.source, spoken: replacement.spoken, reason: "Number read in Burmese" });
   }
 
   return {

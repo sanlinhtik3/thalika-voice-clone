@@ -1,5 +1,8 @@
-const sentenceBoundary = /([^။.!?\n]+[။.!?]?|\n+)/gu;
-const clauseBoundary = /([^၊,;:\n]+[၊,;:]?|\n+)/gu;
+// "။" and "၊" always end a sentence/clause. Latin ". ! ?" and ", ; :" only do when whitespace or the
+// end of the text follows - otherwise "$3.5", "1,250.75", "3:15" and "example.com" were cut inside
+// the token and re-joined with a space ("$3. 5"), which the model then read as two separate words.
+const sentenceBoundary = /((?:[^။.!?\n]|[.!?](?!\s|$))+(?:။|[.!?])?|\n+)/gu;
+const clauseBoundary = /((?:[^၊,;:\n]|[,;:](?!\s|$))+(?:၊|[,;:])?|\n+)/gu;
 
 const graphemeSegmenter =
   typeof Intl !== "undefined" && "Segmenter" in Intl
