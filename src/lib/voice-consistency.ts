@@ -1,4 +1,4 @@
-import type { PcmChunkMetrics } from "./audio-utils";
+import { CHUNK_LEVEL_MAX_ADJUSTMENT_DB, type PcmChunkMetrics } from "./audio-utils";
 import { countSpeechGraphemes } from "./script-chunker";
 
 export interface VoiceTakeStats extends PcmChunkMetrics {
@@ -97,11 +97,21 @@ export function voiceConsistencyScore(stats: VoiceTakeStats, context: VoiceConsi
   return score;
 }
 
-export function isVoiceConsistencyOutlier(stats: VoiceTakeStats, context: VoiceConsistencyContext) {
+/**
+ * Why a take stands out from the voice it is supposed to continue, in words a listener can check.
+ * Empty when the take is consistent. isVoiceConsistencyOutlier is exactly "any reason at all", so
+ * the retry decision and what the user is told can never disagree.
+ */
+export function consistencyOutlierReasons(
+  stats: VoiceTakeStats,
+  context: VoiceConsistencyContext,
+  options: { levelToleranceDb?: number } = {},
+): string[] {
   if (!Number.isFinite(stats.activeSpeechUnitsPerSecond) || !Number.isFinite(stats.activeRmsDbfs)) {
-    return true;
+    return ["no measurable speech"];
   }
-  if (stats.seconds > 6 && stats.activeRatio < 0.08) return true;
+  const reasons: string[] = [];
+  if (stats.seconds > 6 && stats.activeRatio < 0.08) reasons.push("mostly silence");
 
   const rollingPace = median(context.accepted.map((item) => item.activeSpeechUnitsPerSecond));
   const referencePace = context.reference?.activeSpeechUnitsPerSecond;
@@ -112,25 +122,50 @@ export function isVoiceConsistencyOutlier(stats: VoiceTakeStats, context: VoiceC
   const paceTarget = median(
     [rollingPace, anchorPace, expectedPace].filter((value): value is number => value !== undefined),
   );
-  if (paceTarget && ratio(stats.activeSpeechUnitsPerSecond, paceTarget) > MAX_PACE_RATIO) return true;
+  if (paceTarget && ratio(stats.activeSpeechUnitsPerSecond, paceTarget) > MAX_PACE_RATIO) {
+    const percent = Math.round((ratio(stats.activeSpeechUnitsPerSecond, paceTarget) - 1) * 100);
+    reasons.push(stats.activeSpeechUnitsPerSecond > paceTarget ? `about ${percent}% faster` : `about ${percent}% slower`);
+  }
 
   const rollingLevel = median(context.accepted.map((item) => item.activeRmsDbfs));
-  if (rollingLevel !== undefined && Math.abs(stats.activeRmsDbfs - rollingLevel) > MAX_LEVEL_DELTA_DB) return true;
+  const levelTolerance = options.levelToleranceDb ?? MAX_LEVEL_DELTA_DB;
+  if (rollingLevel !== undefined && Math.abs(stats.activeRmsDbfs - rollingLevel) > levelTolerance) {
+    const delta = Math.round(Math.abs(stats.activeRmsDbfs - rollingLevel));
+    reasons.push(stats.activeRmsDbfs > rollingLevel ? `${delta} dB louder` : `${delta} dB quieter`);
+  }
 
   const acousticAnchor = anchorForAcoustics(context);
-  if (!acousticAnchor) return false;
+  if (!acousticAnchor) return reasons;
   if (
     stats.pitchConfidence >= MINIMUM_PITCH_CONFIDENCE &&
     acousticAnchor.pitchConfidence >= MINIMUM_PITCH_CONFIDENCE &&
     ratio(stats.pitchHz, acousticAnchor.pitchHz) > MAX_PITCH_RATIO
   ) {
-    return true;
+    reasons.push(stats.pitchHz > acousticAnchor.pitchHz ? "higher pitch" : "lower pitch");
+  }
+  if (Math.abs(stats.zeroCrossingRate - acousticAnchor.zeroCrossingRate) > MAX_ZERO_CROSSING_DELTA) {
+    reasons.push(stats.zeroCrossingRate > acousticAnchor.zeroCrossingRate ? "brighter, harsher tone" : "duller, muffled tone");
   }
   const generatedAnchor = context.accepted[0];
-  return (
-    Math.abs(stats.zeroCrossingRate - acousticAnchor.zeroCrossingRate) > MAX_ZERO_CROSSING_DELTA ||
-    (generatedAnchor !== undefined &&
-      Math.abs(stats.activeRatio - generatedAnchor.activeRatio) > MAX_ACTIVE_RATIO_DELTA) ||
-    Math.abs(stats.dynamicsDb - acousticAnchor.dynamicsDb) > MAX_DYNAMICS_DELTA_DB
-  );
+  if (generatedAnchor !== undefined && Math.abs(stats.activeRatio - generatedAnchor.activeRatio) > MAX_ACTIVE_RATIO_DELTA) {
+    reasons.push(stats.activeRatio < generatedAnchor.activeRatio ? "much more pausing" : "much less pausing");
+  }
+  if (Math.abs(stats.dynamicsDb - acousticAnchor.dynamicsDb) > MAX_DYNAMICS_DELTA_DB) {
+    reasons.push(stats.dynamicsDb > acousticAnchor.dynamicsDb ? "more uneven loudness" : "flatter delivery");
+  }
+  return reasons;
+}
+
+/**
+ * What a LISTENER would still hear in the finished master. The raw-take reasons above also decide
+ * retries, but mastering levels every segment by up to CHUNK_LEVEL_MAX_ADJUSTMENT_DB, so a take that
+ * is "4 dB quieter" raw is inaudibly different afterwards. Telling the user so was a false alarm
+ * (observed right after a redo). Level only counts once it exceeds what mastering can correct.
+ */
+export function audibleConsistencyFlags(stats: VoiceTakeStats, context: VoiceConsistencyContext) {
+  return consistencyOutlierReasons(stats, context, { levelToleranceDb: CHUNK_LEVEL_MAX_ADJUSTMENT_DB });
+}
+
+export function isVoiceConsistencyOutlier(stats: VoiceTakeStats, context: VoiceConsistencyContext) {
+  return consistencyOutlierReasons(stats, context).length > 0;
 }

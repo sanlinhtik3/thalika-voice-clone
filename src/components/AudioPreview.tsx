@@ -7,6 +7,8 @@ interface AudioResult {
   filename: string;
   provider: string;
   createdAt: string;
+  /** Segments still flagged by the consistency check after the automatic retries. */
+  flaggedSegments?: number;
 }
 
 interface AudioPreviewProps {
@@ -35,6 +37,16 @@ export function AudioPreview({ result }: AudioPreviewProps) {
       {result ? (
         <div className="mt-4 grid gap-4">
           <audio controls src={result.audioUrl} />
+          {result.flaggedSegments ? (
+            <p className="rounded-2xl border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+              {result.flaggedSegments === 1 ? "1 segment" : `${result.flaggedSegments} segments`} may sound different
+              from the rest. Open{" "}
+              <a href="/history" className="font-semibold underline">
+                History › Segments
+              </a>{" "}
+              to listen and redo only {result.flaggedSegments === 1 ? "that one" : "those"} - the rest stay as they are.
+            </p>
+          ) : null}
           <div className="grid gap-1 text-sm text-studio-muted">
             <span className="break-all text-studio-text">{result.filename}</span>
             <span>Provider: {result.provider}</span>

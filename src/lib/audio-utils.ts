@@ -437,7 +437,7 @@ const SILENCE_GUARD_MILLISECONDS = 25;
 // longer script would still audibly change loudness segment to segment. +/-6 dB covers a 12 dB
 // spread while staying far short of flattening intentional expression, and the peak-safe cap below
 // still prevents any chunk from being lifted into clipping.
-const CHUNK_LEVEL_MAX_ADJUSTMENT_DB = 6;
+export const CHUNK_LEVEL_MAX_ADJUSTMENT_DB = 6;
 // A chunk that is mostly silence has no reliable speech level; lifting it just raises its noise
 // floor, so leave it alone rather than matching it to the median.
 const CHUNK_LEVEL_MIN_ACTIVE_RATIO = 0.2;
@@ -463,62 +463,102 @@ function standardDeviation(values: number[]) {
   return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length);
 }
 
-function estimatePitch(samples: Float32Array, sampleRate: number) {
-  const downsample = Math.max(1, Math.floor(sampleRate / 12_000));
-  const analysisRate = sampleRate / downsample;
-  const sourceWindow = Math.min(samples.length, Math.round(sampleRate * 1.2));
-  if (sourceWindow < sampleRate * 0.08) return { pitchHz: 0, pitchConfidence: 0 };
-
-  let bestStart = 0;
-  let bestEnergy = 0;
-  const hop = Math.max(1, Math.floor(sourceWindow / 4));
-  for (let start = 0; start + sourceWindow <= samples.length; start += hop) {
-    let energy = 0;
-    for (let index = start; index < start + sourceWindow; index += downsample) {
-      energy += samples[index] ** 2;
-    }
-    if (energy > bestEnergy) {
-      bestEnergy = energy;
-      bestStart = start;
-    }
-  }
-
-  const downsampledLength = Math.floor(sourceWindow / downsample);
-  const signal = new Float32Array(downsampledLength);
+// Fundamental frequency of ONE short frame by normalized autocorrelation, or undefined when the
+// frame is not clearly periodic (unvoiced consonant, breath, silence).
+function framePitch(signal: Float32Array, analysisRate: number) {
   let mean = 0;
-  for (let index = 0; index < downsampledLength; index += 1) {
-    const sample = samples[bestStart + index * downsample] || 0;
-    signal[index] = sample;
-    mean += sample;
-  }
+  for (const value of signal) mean += value;
   mean /= signal.length;
-  for (let index = 0; index < signal.length; index += 1) signal[index] -= mean;
+  const centered = signal.map((value) => value - mean);
 
   const minimumLag = Math.max(2, Math.floor(analysisRate / 420));
-  const maximumLag = Math.min(signal.length - 2, Math.ceil(analysisRate / 65));
-  let bestLag = 0;
+  const maximumLag = Math.min(centered.length - 2, Math.ceil(analysisRate / 65));
+  if (maximumLag <= minimumLag + 2) return undefined;
+  const correlations = new Float32Array(maximumLag + 2);
   let bestCorrelation = 0;
   for (let lag = minimumLag; lag <= maximumLag; lag += 1) {
     let correlation = 0;
     let energyA = 0;
     let energyB = 0;
-    for (let index = 0; index < signal.length - lag; index += 1) {
-      const left = signal[index];
-      const right = signal[index + lag];
+    for (let index = 0; index < centered.length - lag; index += 1) {
+      const left = centered[index];
+      const right = centered[index + lag];
       correlation += left * right;
       energyA += left * left;
       energyB += right * right;
     }
-    const normalized = energyA > 0 && energyB > 0 ? correlation / Math.sqrt(energyA * energyB) : 0;
-    if (normalized > bestCorrelation) {
-      bestCorrelation = normalized;
-      bestLag = lag;
+    correlations[lag] = energyA > 0 && energyB > 0 ? correlation / Math.sqrt(energyA * energyB) : 0;
+    bestCorrelation = Math.max(bestCorrelation, correlations[lag]);
+  }
+  // A periodic signal correlates almost perfectly at EVERY multiple of its period, and longer lags
+  // (shorter overlap) often score a hair higher, so the global maximum picked sub-harmonics - a
+  // 310 Hz tone read as 103 Hz. The fundamental is the SHORTEST lag whose peak is near the best.
+  for (let lag = minimumLag + 1; lag < maximumLag; lag += 1) {
+    const isPeak = correlations[lag] >= correlations[lag - 1] && correlations[lag] >= correlations[lag + 1];
+    if (isPeak && correlations[lag] >= bestCorrelation * 0.9) {
+      return correlations[lag] >= VOICED_FRAME_CORRELATION ? { hz: analysisRate / lag, correlation: correlations[lag] } : undefined;
     }
   }
+  return undefined;
+}
 
-  return bestLag > 0 && bestCorrelation >= 0.2
-    ? { pitchHz: analysisRate / bestLag, pitchConfidence: bestCorrelation }
-    : { pitchHz: 0, pitchConfidence: Math.max(0, bestCorrelation) };
+// A frame counts as voiced when its autocorrelation peak is at least this strong.
+const VOICED_FRAME_CORRELATION = 0.5;
+const PITCH_FRAME_SECONDS = 0.05; // >= 3 periods of the lowest pitch searched (65 Hz)
+const MAX_PITCH_FRAMES = 240; // bounds the cost on a 60 s chunk
+const MIN_VOICED_FRAMES = 5;
+
+/**
+ * Median fundamental over many voiced frames across the whole take.
+ *
+ * The previous estimate used ONE 1.2 s window at the loudest spot. On real speech that window mixes
+ * voiced and unvoiced sound, so its confidence was often barely above threshold (0.21 was
+ * observed) and a single unlucky window could flag a consistent take as "higher pitch". A median
+ * over up to 240 voiced 50 ms frames is the standard robust estimate; confidence is the share of
+ * loud frames that were clearly voiced.
+ */
+function estimatePitch(samples: Float32Array, sampleRate: number) {
+  const downsample = Math.max(1, Math.floor(sampleRate / 12_000));
+  const analysisRate = sampleRate / downsample;
+  const frameSource = Math.round(sampleRate * PITCH_FRAME_SECONDS);
+  if (samples.length < frameSource) return { pitchHz: 0, pitchConfidence: 0 };
+
+  const frameCount = Math.floor(samples.length / frameSource);
+  const energies = new Float32Array(frameCount);
+  for (let frame = 0; frame < frameCount; frame += 1) {
+    let energy = 0;
+    for (let index = frame * frameSource; index < (frame + 1) * frameSource; index += downsample) {
+      energy += samples[index] ** 2;
+    }
+    energies[frame] = energy;
+  }
+  // Only loud frames can be voiced speech; quiet ones are pauses, breaths and room tone.
+  const sortedEnergies = Array.from(energies).sort((left, right) => left - right);
+  const loudThreshold = sortedEnergies[Math.floor(sortedEnergies.length * 0.5)] || 0;
+  const loudFrames: number[] = [];
+  for (let frame = 0; frame < frameCount; frame += 1) {
+    if (energies[frame] > 0 && energies[frame] >= loudThreshold) loudFrames.push(frame);
+  }
+  const step = Math.max(1, Math.floor(loudFrames.length / MAX_PITCH_FRAMES));
+
+  const pitches: number[] = [];
+  let analysed = 0;
+  const frameLength = Math.floor(frameSource / downsample);
+  for (let position = 0; position < loudFrames.length; position += step) {
+    const start = loudFrames[position] * frameSource;
+    const signal = new Float32Array(frameLength);
+    for (let index = 0; index < frameLength; index += 1) signal[index] = samples[start + index * downsample] || 0;
+    analysed += 1;
+    const pitch = framePitch(signal, analysisRate);
+    if (pitch) pitches.push(pitch.hz);
+  }
+
+  if (pitches.length < MIN_VOICED_FRAMES || analysed === 0) return { pitchHz: 0, pitchConfidence: 0 };
+  const sortedPitches = pitches.sort((left, right) => left - right);
+  return {
+    pitchHz: sortedPitches[Math.floor(sortedPitches.length / 2)],
+    pitchConfidence: pitches.length / analysed,
+  };
 }
 
 export function measurePcm24Chunk(buffer: Buffer): PcmChunkMetrics {

@@ -18,6 +18,7 @@ interface HistoryJob {
   totalChunks?: number;
   progressMessage?: string;
   resumable?: { completedChunks: number; totalChunks: number } | null;
+  flaggedSegments?: number;
   review?: ListeningReview;
   productionMode?: ProductionMode;
   audiobookManifestFile?: string;
@@ -217,6 +218,7 @@ interface JobSegment {
   text: string;
   durationSeconds: number;
   regeneratedCount: number;
+  flags: string[];
   audioUrl: string;
 }
 
@@ -225,7 +227,16 @@ interface JobSegment {
  * whole script; now a single chunk can be re-rendered with a fresh seed and the master is rebuilt
  * around it. Loaded lazily - most history rows are never opened.
  */
-function SegmentEditor({ jobId, onMasterRebuilt }: { jobId: string; onMasterRebuilt: () => void }) {
+function SegmentEditor({
+  jobId,
+  flaggedCount = 0,
+  onMasterRebuilt,
+}: {
+  jobId: string;
+  /** Segments the consistency check still flags; they are listed first and marked. */
+  flaggedCount?: number;
+  onMasterRebuilt: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [segments, setSegments] = useState<JobSegment[]>();
   const [unavailable, setUnavailable] = useState("");
@@ -273,16 +284,31 @@ function SegmentEditor({ jobId, onMasterRebuilt }: { jobId: string; onMasterRebu
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="studio-soft-chip-bg inline-flex w-fit items-center gap-2 rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text"
+        className={`inline-flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+          flaggedCount > 0
+            ? "border-amber-300/70 bg-amber-50 text-amber-800"
+            : "studio-soft-chip-bg border-white/10 text-studio-text"
+        }`}
       >
-        <Layers size={13} /> {open ? "Hide segments" : "Segments"}
+        <Layers size={13} />
+        {open ? "Hide segments" : flaggedCount > 0 ? `Segments · ${flaggedCount} may sound different` : "Segments"}
       </button>
       {open && unavailable && <p className="text-xs leading-5 text-studio-muted">{unavailable}</p>}
       {open && error && <p className="text-xs leading-5 text-red-600">{error}</p>}
       {open && segments?.length === 0 && <p className="text-xs text-studio-muted">No stored segments.</p>}
       {open &&
         segments?.map((segment) => (
-          <div key={segment.index} className="studio-control-bg grid gap-2 rounded-2xl border border-white/10 p-3">
+          <div
+            key={segment.index}
+            className={`studio-control-bg grid gap-2 rounded-2xl border p-3 ${
+              segment.flags.length ? "border-amber-300/70" : "border-white/10"
+            }`}
+          >
+            {segment.flags.length > 0 && (
+              <p className="text-[11px] font-semibold leading-4 text-amber-800">
+                May sound different from the rest: {segment.flags.join(", ")}. Listen, then Redo if it does.
+              </p>
+            )}
             <div className="flex items-start justify-between gap-3">
               <p className="text-xs leading-5 text-studio-text">
                 <span className="font-semibold">{segment.index + 1}.</span> {segment.text}
@@ -436,6 +462,7 @@ export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, resumingJob
                 />
                 <SegmentEditor
                   jobId={job.id}
+                  flaggedCount={job.flaggedSegments || 0}
                   onMasterRebuilt={() => {
                     setMasterVersions((current) => ({ ...current, [job.id]: (current[job.id] || 0) + 1 }));
                     // The redo cleared the review and may have moved chapter markers; reload the row.

@@ -3,6 +3,8 @@ import test from "node:test";
 import { encodePcm24Wav, measurePcm24Chunk } from "../src/lib/audio-utils";
 import {
   buildVoiceTakeStats,
+  audibleConsistencyFlags,
+  consistencyOutlierReasons,
   isVoiceConsistencyOutlier,
   voiceConsistencyScore,
 } from "../src/lib/voice-consistency";
@@ -68,4 +70,41 @@ test("natural reference pauses do not make a matching active pace look inconsist
     }),
     false,
   );
+});
+
+test("a flagged take says why, in words a listener can check against the audio", () => {
+  const text = "မြန်မာအသံကို သဘာဝကျကျ ပြောပါမည်။";
+  const anchor = buildVoiceTakeStats(text, measurePcm24Chunk(sine(180, 2)));
+  const context = { accepted: [anchor], targetSpeechUnitsPerSecond: anchor.speechUnitsPerSecond };
+
+  assert.deepEqual(consistencyOutlierReasons(buildVoiceTakeStats(text, measurePcm24Chunk(sine(185, 2))), context), []);
+  assert.ok(consistencyOutlierReasons(buildVoiceTakeStats(text, measurePcm24Chunk(sine(310, 2))), context).includes("higher pitch"));
+  // Same text in half the time: the take is rushed.
+  const rushed = consistencyOutlierReasons(buildVoiceTakeStats(text, measurePcm24Chunk(sine(180, 1))), context);
+  assert.ok(rushed.some((reason) => /faster$/.test(reason)), rushed.join("; "));
+});
+
+test("the retry decision and the user-facing flag can never disagree", () => {
+  const text = "မြန်မာအသံကို သဘာဝကျကျ ပြောပါမည်။";
+  const anchor = buildVoiceTakeStats(text, measurePcm24Chunk(sine(180, 2)));
+  const context = { accepted: [anchor], targetSpeechUnitsPerSecond: anchor.speechUnitsPerSecond };
+  for (const take of [sine(185, 2), sine(310, 2), sine(180, 1), sineWithSilence(180, 0.3, 8)]) {
+    const stats = buildVoiceTakeStats(text, measurePcm24Chunk(take));
+    assert.equal(isVoiceConsistencyOutlier(stats, context), consistencyOutlierReasons(stats, context).length > 0);
+  }
+});
+
+test("a level difference mastering will level out is not shown to the user; a bigger one is", () => {
+  const text = "မြန်မာအသံကို သဘာဝကျကျ ပြောပါမည်။";
+  const loud = (amplitude: number) => {
+    const samples = new Float32Array(96_000);
+    for (let index = 0; index < samples.length; index += 1) samples[index] = Math.sin((2 * Math.PI * 180 * index) / 48_000) * amplitude;
+    return buildVoiceTakeStats(text, measurePcm24Chunk(encodePcm24Wav([samples], 48_000)));
+  };
+  const context = { accepted: [loud(0.35)], targetSpeechUnitsPerSecond: loud(0.35).speechUnitsPerSecond };
+  const fiveDbQuieter = loud(0.35 * 10 ** (-5 / 20));
+  assert.ok(consistencyOutlierReasons(fiveDbQuieter, context).some((reason) => /quieter/.test(reason)), "still a raw-take retry reason");
+  assert.deepEqual(audibleConsistencyFlags(fiveDbQuieter, context), [], "mastering levels 5 dB; nothing audible to report");
+  const tenDbQuieter = loud(0.35 * 10 ** (-10 / 20));
+  assert.ok(audibleConsistencyFlags(tenDbQuieter, context).some((reason) => /quieter/.test(reason)), "beyond the leveling budget it is audible");
 });

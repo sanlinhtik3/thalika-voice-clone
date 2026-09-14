@@ -10,6 +10,12 @@ export interface StoredSegment {
   rawFile: string;
   durationSeconds: number;
   regeneratedCount?: number;
+  /**
+   * Why this take still stands out from the rest after the automatic retries ("about 40% faster",
+   * "4 dB quieter", "higher pitch"). Empty or absent when it is consistent. Shown next to the
+   * segment's Redo button - before, these warnings only ever reached the log file.
+   */
+  flags?: string[];
   paragraphIndex?: number;
   // Audiobook chapter identity. A redo changes this segment's length, which shifts every chapter
   // marker after it, so the markers are rebuilt from these after each rebuild of the master.

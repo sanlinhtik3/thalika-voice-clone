@@ -33,6 +33,7 @@ interface AudioResult {
   filename: string;
   provider: string;
   createdAt: string;
+  flaggedSegments?: number;
 }
 
 interface VoiceOverDraft {
@@ -343,6 +344,7 @@ export default function Home() {
           createdAt?: string;
           error?: string;
           resumable?: { completedChunks: number; totalChunks: number } | null;
+          flaggedSegments?: number;
         };
         try {
           const poll = await fetch(`/api/history/${jobId}`, { cache: "no-store" });
@@ -376,7 +378,8 @@ export default function Home() {
             audioUrl: job.audioUrl,
             filename: job.audioFile || "",
             provider: job.provider || provider,
-            createdAt: job.createdAt || ""
+            createdAt: job.createdAt || "",
+            flaggedSegments: job.flaggedSegments || 0
           });
           setStatus("completed");
           setProgress(undefined);

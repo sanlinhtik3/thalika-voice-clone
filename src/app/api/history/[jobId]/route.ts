@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cancelGeneration } from "@/lib/services/generation-control";
 import { reconcileJob, resumableFrom } from "@/lib/services/generation-service";
+import { flaggedSegmentCount } from "@/lib/services/segment-regeneration";
 import { deleteJob, getJob } from "@/lib/storage/job-store";
 
 export const runtime = "nodejs";
@@ -24,6 +25,8 @@ export async function GET(_request: Request, context: { params: Promise<{ jobId:
     error: job.error,
     // Set when a failed/stopped job left a checkpoint: how far it got, so the UI can offer Resume.
     resumable: (await resumableFrom(job)) ?? null,
+    // Segments that still stand out after the automatic retries - candidates for a one-click Redo.
+    flaggedSegments: job.status === "completed" ? await flaggedSegmentCount(job.audioFile) : 0,
     provider: job.provider,
     createdAt: job.createdAt
   });

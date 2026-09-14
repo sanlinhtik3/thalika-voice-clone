@@ -42,6 +42,8 @@ import type {
 import { appendGenerationLog } from "../storage/generation-log";
 import {
   buildVoiceTakeStats,
+  audibleConsistencyFlags,
+  consistencyOutlierReasons,
   isVoiceConsistencyOutlier,
   voiceConsistencyScore,
   type VoiceTakeStats,
@@ -399,6 +401,7 @@ function storedSegmentFor(
   chunk: PlannedSpeechChunk,
   seed: number,
   durationSeconds: number,
+  flags: string[],
 ): StoredSegment {
   return {
     index,
@@ -407,6 +410,7 @@ function storedSegmentFor(
     seed,
     rawFile: rawFileFor(index),
     durationSeconds,
+    ...(flags.length ? { flags } : {}),
     paragraphIndex: chunk.paragraphIndex,
     ...(isAudiobookSpeechChunk(chunk)
       ? {
@@ -837,8 +841,13 @@ async function generateRemote(input: GenerateVoiceInput) {
           break;
         }
       }
-      if (isVoiceConsistencyOutlier(selectedStats, consistencyContext)) {
+      // The log keeps every raw-take reason; the user is only told what survives mastering.
+      const rawTakeReasons = consistencyOutlierReasons(selectedStats, consistencyContext);
+      const consistencyFlags = audibleConsistencyFlags(selectedStats, consistencyContext);
+      if (rawTakeReasons.length) {
         await appendGenerationLog("chunk_consistency_warning", {
+          reasons: rawTakeReasons.join("; "),
+          audible: consistencyFlags.join("; "),
           jobId: input.jobId,
           chunk: chunkIndex + 1,
           chunks: chunks.length,
@@ -856,7 +865,13 @@ async function generateRemote(input: GenerateVoiceInput) {
       await fs.writeFile(chunkPath, converted.wav);
       audioChunkPaths.push(chunkPath);
       checkpoint.segments.push(
-        storedSegmentFor(chunkIndex, speechChunk, alternateTakeSeed(consistencySeed, selectedTakeIndex), selectedStats.seconds),
+        storedSegmentFor(
+          chunkIndex,
+          speechChunk,
+          alternateTakeSeed(consistencySeed, selectedTakeIndex),
+          selectedStats.seconds,
+          consistencyFlags,
+        ),
       );
       await writeSegmentManifest(checkpoint);
       remoteFormats.add(converted.remoteFormat);

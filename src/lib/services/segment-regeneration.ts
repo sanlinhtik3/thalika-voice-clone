@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { measurePcm24Chunk, mergeWavFiles } from "../audio-utils";
+import { REMOTE_TTS_CHUNK_POLICY } from "../script-limits";
+import { audibleConsistencyFlags, buildVoiceTakeStats } from "../voice-consistency";
 import { masterSpeechChunks, targetPausesFor } from "../audio-mastering";
 import { buildAudiobookChapterMarkers, buildAudiobookManifest, type AudiobookSpeechChunk } from "../audiobook";
 import { outputsDir, safeJoin } from "../file-utils";
@@ -40,6 +42,7 @@ export async function listJobSegments(jobId: string) {
       text: segment.text,
       durationSeconds: segment.durationSeconds,
       regeneratedCount: segment.regeneratedCount || 0,
+      flags: segment.flags || [],
       audioUrl: `/api/history/${jobId}/segments/${segment.index}/audio`,
     })),
   };
@@ -188,9 +191,23 @@ export async function regenerateSegment(jobId: string, index: number) {
       safeJoin(outputsDir, manifest.masterFile),
     );
 
+    // Judge the new take the way the original run judged every take: against the voice the other
+    // segments establish. A redo that fixed the problem clears its flag; one that did not says so.
+    const others = [];
+    for (const item of manifest.segments) {
+      if (item.index === index) continue;
+      others.push(buildVoiceTakeStats(item.text, measurePcm24Chunk(await fs.readFile(path.join(directory, item.rawFile)))));
+    }
+    const flags = audibleConsistencyFlags(buildVoiceTakeStats(segment.text, measurePcm24Chunk(rendered.wav)), {
+      accepted: others,
+      targetSpeechUnitsPerSecond: REMOTE_TTS_CHUNK_POLICY.estimatedActiveSpeechGraphemesPerSecond,
+    });
+
     segment.seed = nextSeed;
     segment.regeneratedCount = (segment.regeneratedCount || 0) + 1;
     segment.durationSeconds = measurePcm24Chunk(rendered.wav).durationSeconds;
+    if (flags.length) segment.flags = flags;
+    else delete segment.flags;
     await writeSegmentManifest(manifest);
 
     // Everything derived from the master's timeline or content is now stale; rebuild or drop it.
@@ -207,6 +224,7 @@ export async function regenerateSegment(jobId: string, index: number) {
       index,
       durationSeconds: segment.durationSeconds,
       regeneratedCount: segment.regeneratedCount,
+      flags: segment.flags || [],
       ...derived,
     };
   } catch (error) {
@@ -220,4 +238,11 @@ export async function regenerateSegment(jobId: string, index: number) {
     inFlight.delete(stem);
     await fs.rm(workingDir, { recursive: true, force: true });
   }
+}
+
+/** How many segments of a finished generation still stand out - for badges, without listing them. */
+export async function flaggedSegmentCount(audioFile: string | undefined) {
+  if (!audioFile) return 0;
+  const manifest = await readSegmentManifest(stemFromMasterFile(audioFile));
+  return manifest?.segments.filter((segment) => segment.flags?.length).length ?? 0;
 }
