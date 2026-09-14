@@ -1,6 +1,7 @@
 import { localIsoString } from "@/lib/file-utils";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
+import { toUnicodeBurmese } from "@/lib/zawgyi";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { getProvider } from "@/lib/providers";
 import { RemoteProviderError } from "@/lib/providers/hf-utils";
@@ -120,6 +121,11 @@ async function runGeneration({ baseJob, effectiveInput, scriptId, title, signal 
 
 export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise<GenerationStarted> {
   let effectiveInput = { ...input };
+  // The voice description reaches the model verbatim as Voice Design / Style Control text, so a
+  // Zawgyi-typed description needs the same conversion the script gets in the Burmese normalizer.
+  if (effectiveInput.voiceDescription) {
+    effectiveInput.voiceDescription = toUnicodeBurmese(effectiveInput.voiceDescription).text;
+  }
   if (input.voiceProfileId) {
     const saved = await getVoiceProfile(input.voiceProfileId);
     effectiveInput = {

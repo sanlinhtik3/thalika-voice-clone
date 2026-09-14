@@ -1,9 +1,18 @@
-import type { LanguageDetectionResult } from "./types";
+import type { LanguageCode, LanguageDetectionResult } from "./types";
 
-const languageLabels: Record<LanguageDetectionResult["code"], string> = {
+// Script-based, not language-based: VoxCPM2 takes no language tag ("input text in any supported
+// language directly"), so all Thalika needs to know is (a) whether the text is Burmese, which turns
+// on the Burmese QA layer, and (b) whether it is written in a script the model was trained on.
+//
+// The previous detector knew five scripts by raw code-point count. Russian - listed as supported -
+// was blocked for having no Cyrillic rule; so were Thai, Hindi, Arabic and the rest of the model's
+// 30 languages. And a Burmese sentence naming a few brands ("Google, Apple, Meta ... ရှယ်ယာ") was
+// out-counted by Latin letters and classified English, silently skipping the Burmese QA and the
+// pronunciation lexicon exactly where brand names needed it.
+const languageLabels: Record<LanguageCode, string> = {
   unknown: "Unknown",
   my: "Burmese / Myanmar",
-  en: "English",
+  en: "English or another Latin-script language",
   zh: "Chinese",
   ja: "Japanese",
   ko: "Korean",
@@ -14,71 +23,73 @@ const languageLabels: Record<LanguageDetectionResult["code"], string> = {
   pt: "Portuguese",
   es: "Spanish",
   it: "Italian",
+  ar: "Arabic",
+  el: "Greek",
+  he: "Hebrew",
+  hi: "Hindi",
+  th: "Thai",
+  lo: "Lao",
+  km: "Khmer",
   mixed_supported: "Mixed supported languages"
 };
 
-function countMatches(value: string, regex: RegExp) {
-  return Array.from(value.matchAll(regex)).length;
+// Every script used by a VoxCPM2 language (model card: 30 languages).
+const SCRIPTS: Array<{ code: LanguageCode; pattern: RegExp; reason: string }> = [
+  { code: "my", pattern: /\p{Script=Myanmar}/gu, reason: "Myanmar script was detected." },
+  { code: "ja", pattern: /[\p{Script=Hiragana}\p{Script=Katakana}]/gu, reason: "Japanese kana were detected." },
+  { code: "ko", pattern: /\p{Script=Hangul}/gu, reason: "Korean Hangul was detected." },
+  { code: "zh", pattern: /\p{Script=Han}/gu, reason: "CJK ideographs were detected." },
+  { code: "en", pattern: /\p{Script=Latin}/gu, reason: "Latin script was detected." },
+  { code: "ru", pattern: /\p{Script=Cyrillic}/gu, reason: "Cyrillic script was detected." },
+  { code: "el", pattern: /\p{Script=Greek}/gu, reason: "Greek script was detected." },
+  { code: "he", pattern: /\p{Script=Hebrew}/gu, reason: "Hebrew script was detected." },
+  { code: "ar", pattern: /\p{Script=Arabic}/gu, reason: "Arabic script was detected." },
+  { code: "hi", pattern: /\p{Script=Devanagari}/gu, reason: "Devanagari script was detected." },
+  { code: "th", pattern: /\p{Script=Thai}/gu, reason: "Thai script was detected." },
+  { code: "lo", pattern: /\p{Script=Lao}/gu, reason: "Lao script was detected." },
+  { code: "km", pattern: /\p{Script=Khmer}/gu, reason: "Khmer script was detected." },
+];
+
+// Burmese grammar (ကို မှာ တယ် နဲ့ ...) keeps well above this share even in a sentence full of
+// English brand names, while an English text quoting one Burmese word stays far below it.
+const BURMESE_MINIMUM_SHARE = 0.15;
+// Kanji-heavy Japanese can contain more Han than kana; any real share of kana means Japanese.
+const KANA_MINIMUM_SHARE = 0.05;
+// Below this share of model-supported letters the text is mostly an unsupported script.
+const SUPPORTED_MINIMUM_SHARE = 0.5;
+
+function result(code: LanguageCode, confidence: number, reason: string): LanguageDetectionResult {
+  return { code, label: languageLabels[code], confidence, reason };
 }
 
 export function detectScriptLanguage(script: string): LanguageDetectionResult {
   const text = script.trim();
-  if (!text) {
-    return {
-      code: "unknown",
-      label: languageLabels.unknown,
-      confidence: 0,
-      reason: "No script text was provided."
-    };
+  if (!text) return result("unknown", 0, "No script text was provided.");
+
+  const counts = SCRIPTS.map((entry) => ({ ...entry, count: Array.from(text.matchAll(entry.pattern)).length }));
+  const supported = counts.reduce((sum, entry) => sum + entry.count, 0);
+  if (supported === 0) {
+    return result("unknown", 0.2, "No writing system supported by VoxCPM2 was detected.");
+  }
+  const letters = Math.max(supported, Array.from(text.matchAll(/[\p{L}\p{M}]/gu)).length);
+  if (supported / letters < SUPPORTED_MINIMUM_SHARE) {
+    return result("unknown", 0.3, "Most of this text is in a writing system VoxCPM2 does not support.");
   }
 
-  const totalSignals = Math.max(1, Array.from(text.replace(/\s/g, "")).length);
-  const burmese = countMatches(text, /[\u1000-\u109F]/g);
-  const japanese = countMatches(text, /[\u3040-\u30FF]/g);
-  const korean = countMatches(text, /[\uAC00-\uD7AF]/g);
-  const chinese = countMatches(text, /[\u3400-\u9FFF]/g);
-  const latin = countMatches(text, /[A-Za-z]/g);
-
-  const signals = [
-    { code: "my" as const, count: burmese, reason: "Myanmar Unicode characters were detected." },
-    { code: "ja" as const, count: japanese, reason: "Japanese kana characters were detected." },
-    { code: "ko" as const, count: korean, reason: "Korean Hangul characters were detected." },
-    { code: "zh" as const, count: chinese, reason: "CJK ideographs were detected." },
-    { code: "en" as const, count: latin, reason: "Latin alphabet characters were detected." }
-  ].sort((a, b) => b.count - a.count);
-
-  const top = signals[0];
-  if (!top || top.count === 0) {
-    return {
-      code: "unknown",
-      label: languageLabels.unknown,
-      confidence: 0.2,
-      reason: "No strong language-specific writing system signal was detected."
-    };
+  const share = (code: LanguageCode) => (counts.find((entry) => entry.code === code)?.count || 0) / supported;
+  const burmese = share("my");
+  if (burmese >= BURMESE_MINIMUM_SHARE) {
+    return result("my", Math.min(0.99, Math.max(0.5, burmese)), "Myanmar script was detected.");
+  }
+  if (share("ja") >= KANA_MINIMUM_SHARE) {
+    return result("ja", Math.min(0.99, share("ja") + share("zh")), "Japanese kana were detected.");
   }
 
-  const second = signals[1];
-  const confidence = Math.min(0.99, Math.max(0.4, top.count / totalSignals));
-  const supportedMixed =
-    top.code !== "my" &&
-    second &&
-    second.count > 0 &&
-    ["en", "zh", "ja", "ko"].includes(top.code) &&
-    ["en", "zh", "ja", "ko"].includes(second.code);
-
-  if (supportedMixed) {
-    return {
-      code: "mixed_supported",
-      label: languageLabels.mixed_supported,
-      confidence,
-      reason: "Multiple supported writing systems were detected."
-    };
+  const ranked = [...counts].sort((left, right) => right.count - left.count);
+  const [top, second] = ranked;
+  const cjkAndLatin = new Set<LanguageCode>(["en", "zh", "ja", "ko"]);
+  if (second && second.count > 0 && cjkAndLatin.has(top.code) && cjkAndLatin.has(second.code)) {
+    return result("mixed_supported", Math.min(0.99, top.count / supported), "Multiple supported writing systems were detected.");
   }
-
-  return {
-    code: top.code,
-    label: languageLabels[top.code],
-    confidence,
-    reason: top.reason
-  };
+  return result(top.code, Math.min(0.99, Math.max(0.4, top.count / supported)), top.reason);
 }

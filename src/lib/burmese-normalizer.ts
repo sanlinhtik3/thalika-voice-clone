@@ -1,4 +1,5 @@
 import { spellOutBurmeseNumbers } from "./burmese-numbers";
+import { toUnicodeBurmese } from "./zawgyi";
 import type { BurmeseLexiconEntry, BurmeseNormalizationChange, BurmeseNormalizationResult } from "./types";
 
 function escapeRegExp(value: string) {
@@ -13,7 +14,12 @@ const VIRAMA = "္";
 export function normalizeBurmeseScript(script: string, entries: BurmeseLexiconEntry[], lexiconRevision: string): BurmeseNormalizationResult {
   const originalScript = script;
   const changes: BurmeseNormalizationChange[] = [];
-  const canonicalDigits = script.replace(/[０-９]/g, (digit) => String(digit.charCodeAt(0) - 0xff10));
+  // Encoding first: every later step (NFC, lexicon matching, number reading) assumes Unicode.
+  const unicode = toUnicodeBurmese(script);
+  if (unicode.converted) {
+    changes.push({ source: "Zawgyi text", spoken: "Unicode Burmese", reason: "Zawgyi encoding converted so the model reads real Burmese" });
+  }
+  const canonicalDigits = unicode.text.replace(/[０-９]/g, (digit) => String(digit.charCodeAt(0) - 0xff10));
   if (canonicalDigits !== script) {
     changes.push({ source: "Full-width digits", spoken: "ASCII digits", reason: "Safe numeric canonicalization" });
   }
@@ -30,7 +36,7 @@ export function normalizeBurmeseScript(script: string, entries: BurmeseLexiconEn
     // Match the source in the same NFC form as the script, and only replace whole grapheme
     // clusters: skip any occurrence whose edge cuts a Burmese cluster, which would orphan a
     // medial/vowel sign from its base consonant and corrupt the spoken output.
-    const source = entry.source.normalize("NFC");
+    const source = toUnicodeBurmese(entry.source).text.normalize("NFC");
     if (!source) continue;
     const matcher = new RegExp(escapeRegExp(source), "gu");
     let applied = false;
@@ -41,7 +47,7 @@ export function normalizeBurmeseScript(script: string, entries: BurmeseLexiconEn
       const endsMidCluster = COMBINING_MARK.test(after);
       if (startsMidCluster || endsMidCluster) return match;
       applied = true;
-      return entry.spoken;
+      return toUnicodeBurmese(entry.spoken).text;
     });
     if (!applied) continue;
     normalizedScript = updated;

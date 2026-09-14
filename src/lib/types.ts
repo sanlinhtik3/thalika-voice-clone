@@ -4,7 +4,7 @@ export type VoiceEmotion = "neutral" | "calm" | "energetic" | "dramatic";
 export type CloneMode = "balanced" | "high_fidelity";
 export type ProductionMode = "voice_over" | "audiobook" | "game_npc";
 export type JobStatus = "generating" | "completed" | "failed" | "cancelled";
-export type LanguageCode = "unknown" | "my" | "en" | "zh" | "ja" | "ko" | "yue" | "de" | "fr" | "ru" | "pt" | "es" | "it" | "mixed_supported";
+export type LanguageCode = "unknown" | "my" | "en" | "zh" | "ja" | "ko" | "yue" | "de" | "fr" | "ru" | "pt" | "es" | "it" | "ar" | "el" | "he" | "hi" | "th" | "lo" | "km" | "mixed_supported";
 export type CapabilityLevel = "demo" | "baseline" | "production";
 
 export interface LanguageDetectionResult {
