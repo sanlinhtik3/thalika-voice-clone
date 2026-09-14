@@ -1,4 +1,6 @@
-import { localIsoString } from "@/lib/file-utils";
+import fs from "node:fs/promises";
+import { localIsoString, outputsDir, safeJoin } from "@/lib/file-utils";
+import { deleteSegmentDir, stemFromMasterFile } from "@/lib/storage/segment-store";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
 import { toUnicodeBurmese } from "@/lib/zawgyi";
@@ -10,7 +12,7 @@ import { readBurmeseLexicon } from "@/lib/storage/burmese-lexicon-store";
 import { saveScript } from "@/lib/storage/script-store";
 import { getNpcVoiceAnchor } from "@/lib/storage/npc-character-store";
 import { getVoiceProfile } from "@/lib/storage/voice-profile-store";
-import { isCancellation, registerGeneration, releaseGeneration } from "./generation-control";
+import { isCancellation, isGenerationRunning, registerGeneration, releaseGeneration } from "./generation-control";
 import type { GenerateVoiceRequest, GenerateVoiceResult, JobRecord, ProviderPreflightResult } from "@/lib/types";
 
 export class ProviderPreflightError extends Error {
@@ -54,6 +56,32 @@ type GenerationContext = {
   signal: AbortSignal;
 };
 
+async function discardGeneratedOutput(audio: GenerateVoiceResult) {
+  const files = [audio.filename, audio.rawAudioFile, audio.audiobookManifestFile].filter(Boolean) as string[];
+  for (const file of files) {
+    await fs.rm(safeJoin(outputsDir, file), { force: true }).catch(() => undefined);
+  }
+  await deleteSegmentDir(stemFromMasterFile(audio.filename));
+}
+
+/**
+ * A "generating" record with no live loop behind it is an orphan: the process that ran it exited
+ * (restart, crash, closed desktop app). Nothing will ever finish it, and the studio's resume logic
+ * would otherwise sit polling it for 40 minutes. Reads settle it to "failed" with the reason.
+ */
+export async function reconcileJob<T extends JobRecord>(job: T): Promise<T> {
+  if (job.status !== "generating" || isGenerationRunning(job.id)) return job;
+  const settled = {
+    ...job,
+    status: "failed" as const,
+    error: "Interrupted: the app stopped while this was generating. Generate it again.",
+    content: "Generation was interrupted before audio output was created."
+  };
+  const { review: _review, ...record } = settled;
+  await saveJob(record).catch(() => undefined);
+  return settled;
+}
+
 // Runs the long multi-chunk generation in the background after the request has returned the
 // jobId. Progress is written to the job record (polled by the client); it never throws — any
 // failure is recorded on the job so a long script can't surface as a dropped HTTP request.
@@ -85,6 +113,24 @@ async function runGeneration({ baseJob, effectiveInput, scriptId, title, signal 
       }
     });
 
+    // Mastering and the merge run after the last chunk, where no request is in flight for a cancel
+    // to abort. A Stop pressed then must still win, and a job deleted then must stay deleted - the
+    // success save used to recreate the record and leave its audio orphaned on disk.
+    if (signal.aborted || !(await jobExists(baseJob.id))) {
+      await discardGeneratedOutput(audio);
+      if (signal.aborted && (await jobExists(baseJob.id))) {
+        await saveJob({
+          ...baseJob,
+          status: "cancelled",
+          completedChunks: lastProgress?.completedChunks,
+          totalChunks: lastProgress?.totalChunks,
+          progressMessage: lastProgress?.progressMessage,
+          error: "Cancelled.",
+          content: "Generation was cancelled; the finished audio was discarded."
+        });
+      }
+      return;
+    }
     await saveJob({
       ...baseJob,
       format: audio.format,
@@ -215,6 +261,7 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
     createdAt
   };
 
+  const controller = registerGeneration(jobId);
   await saveJob({
     ...baseJob,
     status: "generating",
@@ -227,7 +274,6 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
   // Fire-and-forget: the job record is the source of truth from here. The client polls it for
   // live progress and the final result, so a long multi-chunk generation no longer depends on a
   // single long-lived HTTP request staying open.
-  const controller = registerGeneration(jobId);
   void runGeneration({
     baseJob,
     effectiveInput,

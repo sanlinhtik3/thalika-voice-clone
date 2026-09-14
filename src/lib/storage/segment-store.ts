@@ -10,6 +10,13 @@ export interface StoredSegment {
   rawFile: string;
   durationSeconds: number;
   regeneratedCount?: number;
+  paragraphIndex?: number;
+  // Audiobook chapter identity. A redo changes this segment's length, which shifts every chapter
+  // marker after it, so the markers are rebuilt from these after each rebuild of the master.
+  chapterIndex?: number;
+  chapterTitle?: string;
+  chapterChunkIndex?: number;
+  chapterChunkCount?: number;
 }
 
 export interface SegmentManifest {
@@ -31,6 +38,7 @@ export interface SegmentManifest {
     inferenceTimesteps?: number;
     normalizeText?: boolean;
     denoiseReference?: boolean;
+    narrateChapterTitles?: boolean;
   };
   segments: StoredSegment[];
 }

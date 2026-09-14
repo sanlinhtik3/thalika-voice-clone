@@ -420,9 +420,11 @@ export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, onDelete, o
                 />
                 <SegmentEditor
                   jobId={job.id}
-                  onMasterRebuilt={() =>
-                    setMasterVersions((current) => ({ ...current, [job.id]: (current[job.id] || 0) + 1 }))
-                  }
+                  onMasterRebuilt={() => {
+                    setMasterVersions((current) => ({ ...current, [job.id]: (current[job.id] || 0) + 1 }));
+                    // The redo cleared the review and may have moved chapter markers; reload the row.
+                    onReviewSaved?.();
+                  }}
                 />
                 {job.rawAudioFile && (
                   <>

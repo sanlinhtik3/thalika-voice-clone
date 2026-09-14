@@ -16,7 +16,7 @@ import {
   mergeWavFiles,
   type PcmWavConversionResult
 } from "../audio-utils";
-import { masterSpeechChunks } from "../audio-mastering";
+import { masterSpeechChunks, targetPausesFor } from "../audio-mastering";
 import {
   pruneSegmentDirs,
   segmentDirPath,
@@ -414,13 +414,23 @@ async function persistSegmentTakes(
   for (const [index, chunkPath] of chunkPaths.entries()) {
     const rawFile = `raw-${String(index).padStart(3, "0")}.wav`;
     await fs.copyFile(chunkPath, path.join(directory, rawFile));
+    const chunk = speechChunks[index];
     segments.push({
       index,
-      text: speechChunks[index].text,
-      pauseAfterMs: speechChunks[index].pauseAfterMs,
+      text: chunk.text,
+      pauseAfterMs: chunk.pauseAfterMs,
       seed: seeds[index] ?? 0,
       rawFile,
       durationSeconds: measurePcm24Chunk(await fs.readFile(chunkPath)).durationSeconds,
+      paragraphIndex: chunk.paragraphIndex,
+      ...(isAudiobookSpeechChunk(chunk)
+        ? {
+            chapterIndex: chunk.chapterIndex,
+            chapterTitle: chunk.chapterTitle,
+            chapterChunkIndex: chunk.chapterChunkIndex,
+            chapterChunkCount: chunk.chapterChunkCount,
+          }
+        : {}),
     });
   }
 
@@ -689,6 +699,9 @@ async function generateRemote(input: GenerateVoiceInput) {
       let selectedStats = buildVoiceTakeStats(chunk, measurePcm24Chunk(converted.wav));
       let selectedScore = voiceConsistencyScore(selectedStats, consistencyContext);
       let takeCount = 1;
+      // Which take was KEPT - not how many were tried. A rejected candidate must not be recorded as
+      // the stored take's seed, or the segment manifest describes audio it does not contain.
+      let selectedTakeIndex = 0;
       for (
         let attempt = 1;
         attempt <= BADCASE_MAX_RETRIES && isVoiceConsistencyOutlier(selectedStats, consistencyContext);
@@ -721,6 +734,7 @@ async function generateRemote(input: GenerateVoiceInput) {
           candidateScore: candidateScore.toFixed(2),
         });
         if (improved) {
+          selectedTakeIndex = attempt;
           converted = candidate;
           selectedStats = candidateStats;
           selectedScore = candidateScore;
@@ -743,7 +757,7 @@ async function generateRemote(input: GenerateVoiceInput) {
         });
       }
       acceptedTakeStats.push(selectedStats);
-      takeSeeds.push(alternateTakeSeed(consistencySeed, takeCount - 1));
+      takeSeeds.push(alternateTakeSeed(consistencySeed, selectedTakeIndex));
 
       const chunkPath = path.join(temporaryDir, `chunk-${chunkIndex}.wav`);
       await fs.writeFile(chunkPath, converted.wav);
@@ -775,6 +789,8 @@ async function generateRemote(input: GenerateVoiceInput) {
       });
     }
 
+    // Last cheap exit before mastering, which has no request in flight for a cancel to abort.
+    if (input.signal?.aborted) throw new GenerationCancelledError();
     const format = "wav";
     const filename = sanitizeFilename(`${outputStem}.wav`);
     const audioFilePath = safeJoin(outputsDir, filename);
@@ -793,7 +809,7 @@ async function generateRemote(input: GenerateVoiceInput) {
       await mergeWavFiles(
         [...audioChunkPaths],
         safeJoin(outputsDir, rawAudioFile),
-        speechChunks.slice(0, -1).map((chunk) => chunk.pauseAfterMs),
+        targetPausesFor(speechChunks),
       );
     }
 
@@ -838,6 +854,7 @@ async function generateRemote(input: GenerateVoiceInput) {
         inferenceTimesteps: input.inferenceTimesteps,
         normalizeText: input.normalizeText,
         denoiseReference: input.denoiseReference,
+        narrateChapterTitles: audiobookPlan?.narrateChapterTitles,
       },
       segments: storedSegments.segments,
     });

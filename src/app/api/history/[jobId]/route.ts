@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
 import { cancelGeneration } from "@/lib/services/generation-control";
+import { reconcileJob } from "@/lib/services/generation-service";
 import { deleteJob, getJob } from "@/lib/storage/job-store";
 
 export const runtime = "nodejs";
 
 export async function GET(_request: Request, context: { params: Promise<{ jobId: string }> }) {
   const { jobId } = await context.params;
-  const job = await getJob(jobId);
-  if (!job) {
+  const found = await getJob(jobId);
+  if (!found) {
     return NextResponse.json({ error: "History item not found" }, { status: 404 });
   }
+  const job = await reconcileJob(found);
 
   return NextResponse.json({
     jobId: job.id,

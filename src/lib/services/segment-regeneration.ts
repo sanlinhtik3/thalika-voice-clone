@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { measurePcm24Chunk } from "../audio-utils";
-import { masterSpeechChunks } from "../audio-mastering";
+import { measurePcm24Chunk, mergeWavFiles } from "../audio-utils";
+import { masterSpeechChunks, targetPausesFor } from "../audio-mastering";
+import { buildAudiobookChapterMarkers, buildAudiobookManifest, type AudiobookSpeechChunk } from "../audiobook";
 import { outputsDir, safeJoin } from "../file-utils";
 import { renderSegmentAudio } from "../providers/voxcpm2-provider";
 import { appendGenerationLog } from "../storage/generation-log";
-import { getJob } from "../storage/job-store";
+import { getJob, saveJob } from "../storage/job-store";
+import { deleteListeningReview } from "../storage/listening-review-store";
 import {
   readSegmentManifest,
   segmentDirPath,
@@ -18,8 +20,10 @@ import {
 export class SegmentRegenerationError extends Error {}
 
 // Re-mastering rewrites the master file and every stored take, so two redos on the same generation
-// must not interleave. One in-flight redo per generation, same process as the job loop.
-const inFlight = new Set<string>();
+// must not interleave. One in-flight redo per generation, same process as the job loop. On globalThis
+// so a dev hot reload cannot drop the lock while a redo is mid-rebuild.
+const registry = globalThis as typeof globalThis & { __thalikaSegmentRedos?: Set<string> };
+const inFlight = (registry.__thalikaSegmentRedos ??= new Set<string>());
 
 function mimeTypeForFile(filename: string) {
   const extension = path.extname(filename).toLowerCase();
@@ -71,6 +75,69 @@ async function loadReferencePayload(manifest: SegmentManifest, stem: string) {
     mimeType,
     size: bytes.length,
   };
+}
+
+type MasteringResult = Awaited<ReturnType<typeof masterSpeechChunks>>;
+type HistoryJob = NonNullable<Awaited<ReturnType<typeof getJob>>>;
+
+/**
+ * A redo changes one segment's length and content, which invalidates three things derived from the
+ * old master: audiobook chapter markers (every marker after the segment shifts), the raw un-mastered
+ * A/B copy, and any listening review (its score and approval describe audio that no longer exists).
+ */
+async function rebuildDerivedArtifacts(
+  job: HistoryJob,
+  manifest: SegmentManifest,
+  report: MasteringResult,
+  directory: string,
+) {
+  let chaptersRebuilt = false;
+  const hasChapters = manifest.segments.every((item) => item.chapterIndex !== undefined);
+  if (job.audiobookManifestFile && hasChapters) {
+    const chunks: AudiobookSpeechChunk[] = manifest.segments.map((item) => ({
+      text: item.text,
+      pauseAfterMs: item.pauseAfterMs,
+      paragraphIndex: item.paragraphIndex ?? 0,
+      chapterIndex: item.chapterIndex!,
+      chapterTitle: item.chapterTitle || "",
+      chapterChunkIndex: item.chapterChunkIndex ?? 0,
+      chapterChunkCount: item.chapterChunkCount ?? 1,
+    }));
+    const chapters = buildAudiobookChapterMarkers(chunks, report.masteredChunkDurationsSeconds, report.insertedPauses);
+    await fs.writeFile(
+      safeJoin(outputsDir, job.audiobookManifestFile),
+      JSON.stringify(
+        buildAudiobookManifest({
+          title: manifest.title,
+          masterFile: manifest.masterFile,
+          narrateChapterTitles: manifest.voice.narrateChapterTitles ?? true,
+          chapters,
+        }),
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const { review: _review, ...record } = job;
+    await saveJob({ ...record, audiobookChapters: chapters });
+    chaptersRebuilt = true;
+  }
+
+  let rawRebuilt = false;
+  if (job.rawAudioFile) {
+    // The raw copy is the same takes, merged with the same gaps, with no mastering at all.
+    await mergeWavFiles(
+      manifest.segments.map((item) => path.join(directory, item.rawFile)),
+      safeJoin(outputsDir, job.rawAudioFile),
+      targetPausesFor(manifest.segments),
+    );
+    rawRebuilt = true;
+  }
+
+  const reviewCleared = Boolean(job.review);
+  if (reviewCleared) await deleteListeningReview(job.id);
+
+  return { chaptersRebuilt, rawRebuilt, reviewCleared };
 }
 
 /**
@@ -143,6 +210,9 @@ export async function regenerateSegment(jobId: string, index: number) {
     segment.regeneratedCount = (segment.regeneratedCount || 0) + 1;
     segment.durationSeconds = measurePcm24Chunk(rendered.wav).durationSeconds;
     await writeSegmentManifest(manifest);
+
+    // Everything derived from the master's timeline or content is now stale; rebuild or drop it.
+    const derived = await rebuildDerivedArtifacts(job, manifest, report, directory);
     await appendGenerationLog("segment_regeneration_completed", {
       jobId,
       segment: index,
@@ -150,7 +220,13 @@ export async function regenerateSegment(jobId: string, index: number) {
       masteredSeconds: report.masteredChunkDurationsSeconds.reduce((sum, value) => sum + value, 0).toFixed(2),
     });
 
-    return { jobId, index, durationSeconds: segment.durationSeconds, regeneratedCount: segment.regeneratedCount };
+    return {
+      jobId,
+      index,
+      durationSeconds: segment.durationSeconds,
+      regeneratedCount: segment.regeneratedCount,
+      ...derived,
+    };
   } catch (error) {
     await appendGenerationLog("segment_regeneration_failed", {
       jobId,

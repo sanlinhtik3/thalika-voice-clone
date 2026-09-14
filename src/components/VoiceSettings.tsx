@@ -138,6 +138,9 @@ export function VoiceSettings({
     running: boolean;
     reachable: boolean;
     logTail?: string;
+    progress?: string;
+    logAgeMs?: number | null;
+    setupHint?: string;
   }>({ configured: false, running: false, reachable: false });
   const [startupLog, setStartupLog] = useState("");
 
@@ -163,24 +166,29 @@ export function VoiceSettings({
     );
   }, [providerHealth]);
 
-  // Poll while starting, but give up after STARTUP_TIMEOUT_MS instead of pulsing "starting..."
-  // forever. A first run downloads the model, so the budget is generous; when it expires the
-  // launcher log is shown rather than leaving the user with no explanation.
+  // Poll while starting. A fixed deadline was wrong both ways: a first run downloads ~5GB of weights
+  // and can legitimately take longer than any timer, while a crashed launcher should be reported
+  // at once. So the wait ends only when the launcher log has gone quiet for STALL_MS (a stall) or
+  // the process has exited; until then the latest download/load progress line is shown.
   useEffect(() => {
     if (!localStatus.running || localStatus.reachable) return;
-    const STARTUP_TIMEOUT_MS = 10 * 60 * 1000;
-    const startedAt = Date.now();
+    const STALL_MS = 5 * 60 * 1000;
     const timer = window.setInterval(() => {
-      if (Date.now() - startedAt > STARTUP_TIMEOUT_MS) {
-        window.clearInterval(timer);
-        setEndpointNote("Local VoxCPM2 did not become reachable. See the launcher output below.");
-        void fetch("/api/voxcpm-local", { cache: "no-store" })
-          .then((response) => response.json())
-          .then((data) => setStartupLog(data.logTail || ""))
-          .catch(() => undefined);
-        return;
-      }
-      void refreshLocalStatus();
+      void fetch("/api/voxcpm-local", { cache: "no-store" })
+        .then((response) => response.json())
+        .then((data) => {
+          setLocalStatus(data);
+          if (!data.running && !data.reachable) {
+            window.clearInterval(timer);
+            setEndpointNote("The local VoxCPM2 server stopped before it became reachable.");
+            setStartupLog(data.logTail || "");
+          } else if (!data.reachable && typeof data.logAgeMs === "number" && data.logAgeMs > STALL_MS) {
+            window.clearInterval(timer);
+            setEndpointNote("Local VoxCPM2 has made no progress for 5 minutes. See the launcher output below.");
+            setStartupLog(data.logTail || "");
+          }
+        })
+        .catch(() => undefined);
       onRefreshProviderHealth?.();
     }, 2_000);
     return () => window.clearInterval(timer);
@@ -374,6 +382,16 @@ export function VoiceSettings({
                   <button type="button" disabled={endpointSaving || localStatus.reachable || localStatus.running} onClick={() => void startLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Start</button>
                   <button type="button" disabled={endpointSaving || !(localStatus.running || localStatus.reachable)} onClick={() => void stopLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Stop</button>
                 </div>
+              )}
+              {localStatus.running && !localStatus.reachable && localStatus.progress && (
+                <p className="truncate text-[11px] leading-4 text-studio-muted" title={localStatus.progress}>
+                  {localStatus.progress}
+                </p>
+              )}
+              {!localStatus.configured && localStatus.setupHint && (
+                <pre className="studio-control-bg max-h-40 overflow-auto whitespace-pre-wrap rounded-2xl border border-amber-300/40 px-3 py-2 text-[11px] leading-4 text-studio-muted">
+                  {localStatus.setupHint}
+                </pre>
               )}
               {endpointNote && <p className="text-xs leading-5 text-studio-muted">{endpointNote}</p>}
               {startupLog && (

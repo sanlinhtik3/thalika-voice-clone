@@ -32,14 +32,19 @@ export interface MasteringReport {
  * Extracted from the provider so a single-segment redo runs the exact same chain as the original
  * generation, rather than a second implementation that drifts from it.
  */
+/** Inter-chunk pause targets: the planned pause, or the punctuation minimum if that is longer. */
+export function targetPausesFor(chunks: MasteringChunk[]) {
+  return chunks
+    .slice(0, -1)
+    .map((chunk) => Math.max(chunk.pauseAfterMs, getPunctuationAwarePauseMilliseconds(chunk.text)));
+}
+
 export async function masterSpeechChunks(
   chunkPaths: string[],
   chunks: MasteringChunk[],
   outputFilePath: string,
 ): Promise<MasteringReport> {
-  const targetPauses = chunks
-    .slice(0, -1)
-    .map((chunk) => Math.max(chunk.pauseAfterMs, getPunctuationAwarePauseMilliseconds(chunk.text)));
+  const targetPauses = targetPausesFor(chunks);
 
   // Trim each chunk's edge silence, then merge so the only inter-chunk gap is the controlled
   // punctuation pause (steadier rhythm), then master (peak-normalize + edge fades).

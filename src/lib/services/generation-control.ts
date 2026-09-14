@@ -6,7 +6,12 @@
 //
 // The controller's signal is threaded all the way down into the provider's fetches, so cancelling
 // aborts the in-flight HTTP request instead of waiting out a multi-minute inference.
-const inFlight = new Map<string, AbortController>();
+//
+// Held on globalThis, not module scope: a dev-server hot reload re-evaluates this module, and a fresh
+// module-level Map would forget every running job - cancel would then treat a live job as stale,
+// and the still-running loop would later overwrite the "cancelled" record with "completed".
+const registry = globalThis as typeof globalThis & { __thalikaGenerations?: Map<string, AbortController> };
+const inFlight = (registry.__thalikaGenerations ??= new Map<string, AbortController>());
 
 export class GenerationCancelledError extends Error {
   constructor() {
