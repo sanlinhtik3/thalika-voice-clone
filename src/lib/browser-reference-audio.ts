@@ -102,3 +102,58 @@ export async function analyzeReferenceAudio(file: File): Promise<ReferenceQualit
     return blockedReport("Could not decode reference audio for local quality analysis.");
   }
 }
+
+// Formats the server can measure on every platform. Anything else (M4A voice memos, WebM/Opus and
+// Ogg browser recordings, FLAC) is converted to WAV in the browser before upload: the browser
+// already decodes it for the quality report, while the server has no AAC/Opus decoder of its own
+// outside macOS - which is why M4A references used to skip the reference analysis entirely.
+const SERVER_READABLE_TYPES = /^audio\/(wav|x-wav|wave|vnd\.wave|mpeg|mp3)$/;
+
+export function needsWavConversion(file: File) {
+  return !SERVER_READABLE_TYPES.test(file.type);
+}
+
+function encodeWav16(samples: Float32Array, sampleRate: number) {
+  const bytesPerSample = 2;
+  const buffer = new ArrayBuffer(44 + samples.length * bytesPerSample);
+  const view = new DataView(buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let index = 0; index < text.length; index += 1) view.setUint8(offset + index, text.charCodeAt(index));
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * bytesPerSample, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * bytesPerSample, true);
+  view.setUint16(32, bytesPerSample, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, samples.length * bytesPerSample, true);
+  for (let index = 0; index < samples.length; index += 1) {
+    const sample = Math.max(-1, Math.min(1, samples[index]));
+    view.setInt16(44 + index * bytesPerSample, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+  }
+  return buffer;
+}
+
+/** Decodes any browser-playable clip and re-encodes it as mono 16-bit PCM WAV at its own rate. */
+export async function convertReferenceToWav(file: File) {
+  const context = new AudioContext();
+  try {
+    const decoded = await context.decodeAudioData(await file.arrayBuffer());
+    const mono = new Float32Array(decoded.length);
+    for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
+      const data = decoded.getChannelData(channel);
+      for (let index = 0; index < data.length; index += 1) mono[index] += data[index] / decoded.numberOfChannels;
+    }
+    const wav = encodeWav16(mono, decoded.sampleRate);
+    const name = `${file.name.replace(/\.[^.]+$/, "") || "reference"}.wav`;
+    return new File([wav], name, { type: "audio/wav" });
+  } finally {
+    await context.close();
+  }
+}

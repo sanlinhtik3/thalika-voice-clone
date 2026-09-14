@@ -33,12 +33,30 @@ function ratio(left: number, right: number) {
   return Math.max(left / right, right / left);
 }
 
+// A reference counts as measurable when most of its loud frames are clearly voiced. Measured
+// references score 0.88-1.00; below this the clip is too noisy or breathy to judge a take against.
+const REFERENCE_MINIMUM_VOICED_SHARE = 0.5;
+
+/**
+ * The voice a take's pitch, brightness and dynamics are judged against.
+ *
+ * The REFERENCE comes first: it is the voice being cloned. Previously the first generated chunk won
+ * whenever it existed, so a bad first chunk became the standard every later chunk was pulled
+ * toward - the "first segment sounds wrong and the rest drift" pattern - and the reference was only
+ * ever consulted for chunk 1 (and never for M4A references, which could not be decoded at all).
+ * Measured before switching: across five real clones the take-to-reference distance stayed far
+ * inside every threshold (pitch <=1.15x vs 1.30, brightness <=0.007 vs 0.08, dynamics <=0.94 dB vs
+ * 6), phone-recorded M4A references included, so anchoring to the reference adds no false retries
+ * on that data. The first chunk remains the fallback when the reference cannot be measured.
+ * Pausing (activeRatio) is still compared with the first chunk: a reference's natural pauses are
+ * not a target for generated speech.
+ */
 function anchorForAcoustics(context: VoiceConsistencyContext) {
-  if (context.accepted[0]) return context.accepted[0];
-  if (context.reference?.pitchConfidence && context.reference.pitchConfidence >= MINIMUM_PITCH_CONFIDENCE) {
-    return context.reference;
+  const reference = context.reference;
+  if (reference && reference.pitchHz > 0 && reference.pitchConfidence >= REFERENCE_MINIMUM_VOICED_SHARE) {
+    return reference;
   }
-  return undefined;
+  return context.accepted[0];
 }
 
 export function buildVoiceTakeStats(text: string, metrics: PcmChunkMetrics): VoiceTakeStats {

@@ -108,3 +108,23 @@ test("a level difference mastering will level out is not shown to the user; a bi
   const tenDbQuieter = loud(0.35 * 10 ** (-10 / 20));
   assert.ok(audibleConsistencyFlags(tenDbQuieter, context).some((reason) => /quieter/.test(reason)), "beyond the leveling budget it is audible");
 });
+
+test("a drifted first chunk no longer drags later chunks toward it when the reference is known", () => {
+  const text = "မြန်မာအသံကို သဘာဝကျကျ ပြောပါမည်။";
+  const take = (hz: number) => buildVoiceTakeStats(text, measurePcm24Chunk(sine(hz, 2)));
+  const reference = take(180);
+  const badFirstChunk = take(260); // the first segment came out ~6 semitones high
+  const context = { reference, accepted: [badFirstChunk], targetSpeechUnitsPerSecond: reference.speechUnitsPerSecond };
+
+  // Old behaviour anchored to the first chunk: a take matching the real voice was the "outlier".
+  assert.deepEqual(audibleConsistencyFlags(take(182), context), [], "a take in the real voice is consistent");
+  assert.ok(audibleConsistencyFlags(take(262), context).includes("higher pitch"), "a take repeating the drift is caught");
+});
+
+test("an unmeasurable reference falls back to the first chunk as before", () => {
+  const text = "မြန်မာအသံကို သဘာဝကျကျ ပြောပါမည်။";
+  const take = (hz: number) => buildVoiceTakeStats(text, measurePcm24Chunk(sine(hz, 2)));
+  const silentReference = { ...take(180), pitchHz: 0, pitchConfidence: 0 };
+  const context = { reference: silentReference, accepted: [take(180)], targetSpeechUnitsPerSecond: take(180).speechUnitsPerSecond };
+  assert.ok(audibleConsistencyFlags(take(300), context).includes("higher pitch"));
+});

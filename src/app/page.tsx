@@ -10,7 +10,7 @@ import { StatusPanel, type StudioStatus } from "@/components/StatusPanel";
 import { StudioPageShell } from "@/components/StudioPageShell";
 import { VoiceSettings, type ProviderHealth } from "@/components/VoiceSettings";
 import { NormalizationApprovalPanel } from "@/components/NormalizationApprovalPanel";
-import { analyzeReferenceAudio } from "@/lib/browser-reference-audio";
+import { analyzeReferenceAudio, convertReferenceToWav, needsWavConversion } from "@/lib/browser-reference-audio";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { MAX_SCRIPT_CHARACTERS, REMOTE_TTS_CHUNK_POLICY } from "@/lib/script-limits";
@@ -213,24 +213,30 @@ export default function Home() {
     return "";
   }, [script]);
 
-  async function handleReferenceAudioChange(file: File | null) {
+  async function handleReferenceAudioChange(selected: File | null) {
     setSelectedProfileId("");
     setReferenceAudio(undefined);
     setReferenceQualityReport(undefined);
     setReferenceText("");
     setReferenceAudioError("");
 
-    if (!file) return;
-    if (!file.type.startsWith("audio/")) {
+    if (!selected) return;
+    if (!selected.type.startsWith("audio/")) {
       setReferenceAudioError("Reference audio must be an audio file.");
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
+    if (selected.size > 10 * 1024 * 1024) {
       setReferenceAudioError("Reference audio must be 10MB or smaller.");
       return;
     }
 
     try {
+      // M4A/WebM/Ogg/FLAC become WAV here, so the server can measure the reference on any platform.
+      const file = needsWavConversion(selected) ? await convertReferenceToWav(selected) : selected;
+      if (file.size > 10 * 1024 * 1024) {
+        setReferenceAudioError("Reference audio is too long once decoded. Trim it to 6-30 seconds of clean speech.");
+        return;
+      }
       const report = await analyzeReferenceAudio(file);
 
       const dataUrl = await new Promise<string>((resolve, reject) => {

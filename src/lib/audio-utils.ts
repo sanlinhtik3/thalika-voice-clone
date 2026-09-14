@@ -3,9 +3,21 @@ import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { once } from "node:events";
 import decodeMp3 from "@audio/decode-mp3";
+import { isIsoMediaContainer, transcodeIsoMediaToWav } from "./audio-transcode";
 import type { OutputFormat } from "./types";
 
 const PCM_AUDIO_FORMAT = 1;
+const IEEE_FLOAT_AUDIO_FORMAT = 3;
+// WAVE_FORMAT_EXTENSIBLE: the real sample format is the first two bytes of a sub-format GUID.
+// macOS afconvert always writes it, and so do many DAWs and phone recorders.
+const EXTENSIBLE_AUDIO_FORMAT = 0xfffe;
+
+/** The sample format a fmt chunk actually describes, unwrapping WAVE_FORMAT_EXTENSIBLE. */
+function effectiveAudioFormat(fmtChunk: Buffer) {
+  const tag = fmtChunk.readUInt16LE(0);
+  if (tag === EXTENSIBLE_AUDIO_FORMAT && fmtChunk.length >= 26) return fmtChunk.readUInt16LE(24);
+  return tag;
+}
 const MASTER_SAMPLE_RATE = 48_000;
 const MASTER_CHANNELS = 1;
 const MASTER_BITS_PER_SAMPLE = 24;
@@ -148,7 +160,7 @@ function parsePcmWavBuffer(buffer: Buffer): ParsedWav {
       }
 
       fmt = {
-        audioFormat: buffer.readUInt16LE(chunkDataStart),
+        audioFormat: effectiveAudioFormat(buffer.subarray(chunkDataStart, chunkDataEnd)),
         channels: buffer.readUInt16LE(chunkDataStart + 2),
         sampleRate: buffer.readUInt32LE(chunkDataStart + 4),
         byteRate: buffer.readUInt32LE(chunkDataStart + 8),
@@ -172,8 +184,11 @@ function parsePcmWavBuffer(buffer: Buffer): ParsedWav {
     throw new Error("WAV file is missing audio data.");
   }
 
-  if (fmt.audioFormat !== PCM_AUDIO_FORMAT) {
-    throw new Error("Only PCM WAV audio is supported.");
+  // Integer PCM and 32-bit float are both decodable; callers that need the 24-bit master format
+  // (merge, measure, validate) still check audioFormat themselves.
+  const floatFormat = fmt.audioFormat === IEEE_FLOAT_AUDIO_FORMAT && fmt.bitsPerSample === 32;
+  if (fmt.audioFormat !== PCM_AUDIO_FORMAT && !floatFormat) {
+    throw new Error("Only PCM or 32-bit float WAV audio is supported.");
   }
 
   return { ...fmt, data };
@@ -249,7 +264,12 @@ function decodePcmSample(
   data: Buffer,
   position: number,
   bitsPerSample: number,
+  audioFormat = PCM_AUDIO_FORMAT,
 ) {
+  if (audioFormat === IEEE_FLOAT_AUDIO_FORMAT) {
+    return data.readFloatLE(position);
+  }
+
   if (bitsPerSample === 16) {
     return data.readInt16LE(position) / 0x8000;
   }
@@ -283,6 +303,7 @@ function pcmWavToChannelData(wav: ParsedWav) {
         wav.data,
         sampleIndex * wav.blockAlign + channelIndex * bytesPerSample,
         wav.bitsPerSample,
+        wav.audioFormat,
       );
     }
   }
@@ -349,8 +370,10 @@ export function encodePcm24Wav(
 }
 
 export async function convertRemoteAudioToPcm24Wav(
-  bytes: Buffer,
+  input: Buffer,
 ): Promise<PcmWavConversionResult> {
+  // M4A/AAC (voice memos) is decoded through the system codec first; see audio-transcode.ts.
+  const bytes = isIsoMediaContainer(input) ? await transcodeIsoMediaToWav(input) : input;
   const remoteFormat = detectAudioBufferFormat(bytes);
   let decoded: { channelData: Float32Array[]; sampleRate: number };
   if (remoteFormat === "mp3") {
