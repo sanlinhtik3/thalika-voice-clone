@@ -193,4 +193,9 @@ demo.queue(default_concurrency_limit=1, max_size=8)
 
 if __name__ == "__main__":
     port = int(os.environ.get("VOXCPM_PORT", "7860"))
-    demo.launch(server_name="0.0.0.0", server_port=port)
+    # Loopback only. This endpoint clones any uploaded voice with no authentication, so binding
+    # 0.0.0.0 handed voice cloning (and every cached reference upload) to anyone on the same Wi-Fi.
+    # The Next.js app is the only client and runs on this machine. Set VOXCPM_HOST=0.0.0.0 only on a
+    # trusted, isolated network.
+    host = os.environ.get("VOXCPM_HOST", "127.0.0.1")
+    demo.launch(server_name=host, server_port=port)

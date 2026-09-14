@@ -3,15 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 127.0.0.1",
+    "dev:lan": "next dev -H 0.0.0.0",
     "desktop": "node scripts/electron-dev.mjs",
     "desktop:start": "node scripts/electron-start.mjs",
     "repair:electron": "node scripts/repair-electron.mjs",
     "metrics:memory": "node scripts/memory-report.mjs",
     "metrics:resources": "node scripts/resource-report.mjs",
     "build": "next build",
-    "start": "next start",
-    "lint": "tsc --noEmit --incremental false"
+    "start": "next start -H 127.0.0.1",
+    "start:lan": "next start -H 0.0.0.0",
+    "lint": "tsc --noEmit --incremental false",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@audio/decode-mp3": "^1.1.0",
@@ -29,6 +32,7 @@
     "electron": "^42.3.0",
     "postcss": "8.5.10",
     "tailwindcss": "3.4.17",
+    "tsx": "^4.23.1",
     "typescript": "5.8.3"
   },
   "overrides": {
