@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildVoxCPM2GenerateData } from "../src/lib/providers/voxcpm2-provider";
+import { buildVoxCPM2GenerateData, stableVoiceSeed } from "../src/lib/providers/voxcpm2-provider";
 import type { GenerateVoiceInput } from "../src/lib/types";
 
 const input: GenerateVoiceInput = {
@@ -92,4 +92,26 @@ test("the model's English-only number normalizer is never applied to Burmese tex
 
   const userOff = buildVoxCPM2GenerateData({ ...input, normalizeText: false }, "/tmp/reference.wav", "It rose in 2024.", true, 1);
   assert.equal(userOff[6], false);
+});
+
+test("tuning controls never change the seed; only the voice does", () => {
+  // Changing a slider used to reshuffle the starting noise too, so a listener heard a new take and
+  // a new setting at once. Now only the voice identity decides the seed.
+  const base = stableVoiceSeed(input);
+  for (const change of [
+    { cloneStrength: 2.5 },
+    { cloneStrength: 1.7 },
+    { cloneMode: "balanced" as const },
+    { normalizeText: false },
+    { denoiseReference: true },
+    { inferenceTimesteps: 24 },
+  ]) {
+    assert.equal(stableVoiceSeed({ ...input, ...change }), base, JSON.stringify(change));
+  }
+
+  const otherVoice = { ...input, referenceAudio: { ...input.referenceAudio!, dataUrl: "data:audio/wav;base64,T1RIRVI=" } };
+  assert.notEqual(stableVoiceSeed(otherVoice), base, "a different reference is a different voice");
+  const designA = stableVoiceSeed({ ...input, referenceAudio: undefined, voiceDescription: "calm narrator" });
+  const designB = stableVoiceSeed({ ...input, referenceAudio: undefined, voiceDescription: "energetic host" });
+  assert.notEqual(designA, designB, "different design descriptions are different voices");
 });

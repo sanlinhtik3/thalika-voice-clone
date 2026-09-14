@@ -6,7 +6,7 @@ import { assessReferenceAudio } from "@/lib/reference-audio-quality";
 import { MAX_VOICE_DESCRIPTION_CHARACTERS } from "@/lib/script-limits";
 import { BURMESE_VOICE_DESIGN_PRESETS, getVoiceDesignPreset } from "@/lib/voice-design-presets";
 import { StatusDot, type StatusTone } from "@/components/StatusDot";
-import type { BurmeseLexiconEntry, CloneMode, ReferenceAudioPayload, ReferenceQualityReport, VoiceProfileSummary, VoiceProvider } from "@/lib/types";
+import type { BurmeseLexiconEntry, ReferenceAudioPayload, ReferenceQualityReport, VoiceProfileSummary, VoiceProvider } from "@/lib/types";
 
 export type ProviderHealthStatus = "connected" | "timeout" | "rate_limited" | "unavailable" | "invalid_response";
 
@@ -33,8 +33,9 @@ interface VoiceSettingsProps {
   selectedVoiceDesignPresetId?: string;
   onVoiceDesignPresetChange: (id?: string) => void;
   speed: number;
-  cloneMode: CloneMode;
   cloneStrength: number;
+  /** Whether VoxCPM's own number/symbol normalizer can apply to this script (English/Chinese only). */
+  modelNormalizerApplies: boolean;
   inferenceTimesteps: number;
   denoiseReference: boolean;
   normalizeText: boolean;
@@ -47,7 +48,6 @@ interface VoiceSettingsProps {
   providerHealth?: ProviderHealth;
   providerHealthLoading?: boolean;
   onSpeedChange: (value: number) => void;
-  onCloneModeChange: (value: CloneMode) => void;
   onCloneStrengthChange: (value: number) => void;
   onInferenceTimestepsChange: (value: number) => void;
   onDenoiseReferenceChange: (value: boolean) => void;
@@ -60,6 +60,12 @@ interface VoiceSettingsProps {
   onLexiconSaved: () => void;
   onRefreshProviderHealth?: () => void;
 }
+
+const CLONE_STRENGTH_PRESETS = [
+  { label: "Natural", value: 1.7, short: "expressive", hint: "Freer, more expressive delivery; can drift further from the reference." },
+  { label: "Balanced", value: 2.0, short: "model default", hint: "VoxCPM2's recommended guidance value." },
+  { label: "High fidelity", value: 2.5, short: "closest", hint: "Closest to the reference and steadier across segments; can sound stiffer." },
+] as const;
 
 const healthLabel: Record<ProviderHealthStatus, string> = {
   connected: "connected",
@@ -96,8 +102,8 @@ export function VoiceSettings({
   selectedVoiceDesignPresetId,
   onVoiceDesignPresetChange,
   speed,
-  cloneMode,
   cloneStrength,
+  modelNormalizerApplies,
   denoiseReference,
   normalizeText,
   referenceAudio,
@@ -109,7 +115,6 @@ export function VoiceSettings({
   providerHealth,
   providerHealthLoading = false,
   onSpeedChange,
-  onCloneModeChange,
   onCloneStrengthChange,
   inferenceTimesteps,
   onInferenceTimestepsChange,
@@ -572,22 +577,34 @@ export function VoiceSettings({
                 </label>
               )}
 
-              <label className="grid gap-2 text-sm font-medium text-studio-muted">
-                <span className="inline-flex items-center gap-2"><Wand2 size={15} /> Clone mode</span>
-                <select
-                  value={cloneMode}
-                  onChange={(event) => onCloneModeChange(event.target.value as CloneMode)}
-                  className="studio-control-bg rounded-2xl border border-white/10 px-3 py-3 text-studio-text outline-none focus:border-studio-accent"
-                >
-                  <option value="high_fidelity">high fidelity</option>
-                  <option value="balanced">balanced</option>
-                </select>
-              </label>
-
-              <label className="grid gap-3 text-sm font-medium text-studio-muted">
-                <span className="flex justify-between">
-                  Clone strength <span className="text-studio-text">{cloneStrength.toFixed(1)}</span>
+              <div className="grid gap-3 text-sm font-medium text-studio-muted">
+                <span className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2"><Wand2 size={15} /> Clone strength</span>
+                  <span className="text-studio-text">{cloneStrength.toFixed(1)}</span>
                 </span>
+                {/* The old "Clone mode" select only ever chose a default for this slider, and the studio
+                    always sent the slider's value, so it changed nothing but the random seed. It is
+                    now what it really was: a set of starting points for Clone strength. */}
+                <div className="grid grid-cols-3 gap-2">
+                  {CLONE_STRENGTH_PRESETS.map((preset) => {
+                    const active = Math.abs(cloneStrength - preset.value) < 0.05;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => onCloneStrengthChange(preset.value)}
+                        aria-pressed={active}
+                        title={preset.hint}
+                        className={`rounded-2xl border px-2 py-2 text-left text-xs transition ${
+                          active ? "border-studio-accent bg-studio-accent/10" : "studio-soft-chip-bg border-white/10 hover:border-studio-accent/45"
+                        }`}
+                      >
+                        <span className="block font-semibold text-studio-text">{preset.label}</span>
+                        <span className="block text-[11px] font-normal text-studio-muted">{preset.value.toFixed(1)} · {preset.short}</span>
+                      </button>
+                    );
+                  })}
+                </div>
                 <input
                   type="range"
                   min="1"
@@ -595,9 +612,14 @@ export function VoiceSettings({
                   step="0.1"
                   value={cloneStrength}
                   onChange={(event) => onCloneStrengthChange(Number(event.target.value))}
+                  aria-label="Clone strength"
                   className="accent-studio-accent"
                 />
-              </label>
+                <span className="text-xs font-normal text-studio-muted">
+                  How strictly the voice follows the reference. Lower sounds freer and more expressive; higher
+                  stays closer to the reference and steadier across segments, but can turn stiff above 2.5.
+                </span>
+              </div>
 
               <label className="grid gap-3 text-sm font-medium text-studio-muted">
                 <span className="flex justify-between">
@@ -625,14 +647,22 @@ export function VoiceSettings({
                     className="h-4 w-4 accent-studio-accent"
                   />
                 </label>
-                <label className="flex items-center justify-between gap-3 px-1 py-1.5">
-                  <span>Text normalization</span>
-                  <input
-                    type="checkbox"
-                    checked={normalizeText}
-                    onChange={(event) => onNormalizeTextChange(event.target.checked)}
-                    className="h-4 w-4 accent-studio-accent"
-                  />
+                <label className={`grid gap-1 px-1 py-1.5 ${modelNormalizerApplies ? "" : "opacity-60"}`}>
+                  <span className="flex items-center justify-between gap-3">
+                    <span>Read numbers &amp; symbols (English / Chinese)</span>
+                    <input
+                      type="checkbox"
+                      checked={normalizeText && modelNormalizerApplies}
+                      disabled={!modelNormalizerApplies}
+                      onChange={(event) => onNormalizeTextChange(event.target.checked)}
+                      className="h-4 w-4 accent-studio-accent disabled:cursor-not-allowed"
+                    />
+                  </span>
+                  <span className="text-xs leading-5">
+                    {modelNormalizerApplies
+                      ? "VoxCPM spells out numbers, dates and symbols (25% becomes \"twenty five percent\")."
+                      : "Not used for this script. VoxCPM's reader only knows English and Chinese and would read these numbers in English; Burmese numbers are spelled out in the Burmese Pronunciation Preview instead."}
+                  </span>
                 </label>
                 <label className="grid gap-3 text-sm font-medium text-studio-muted px-1 py-1.5">
                   <span className="flex justify-between">

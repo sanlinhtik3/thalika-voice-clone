@@ -66,6 +66,9 @@ import {
   withRetry
 } from "./hf-utils";
 import { getVoxCPM2BaseUrl, isLocalVoxCPM2Endpoint } from "./voxcpm2-health";
+import { modelTextNormalizerApplies } from "../language-utils";
+
+export { modelTextNormalizerApplies };
 import { GenerationCancelledError, isCancellation } from "../services/generation-control";
 
 // Extra /generate args appended AFTER the 8 public-Space args. These controls are exposed by the
@@ -95,12 +98,19 @@ function resolveExtraGenerateParams(
   }
 }
 
+/**
+ * The seed is derived from the VOICE alone - the reference clip, the NPC identity key or the design
+ * description - never from the tuning controls.
+ *
+ * It used to hash Clone mode, Clone strength, Text normalization and Reference denoise in as well,
+ * so nudging Clone strength from 2.0 to 2.2 also swapped the random starting noise: what the user
+ * heard was a new take AND a new setting at once, and there was no way to tell which setting helped.
+ * With the seed fixed per voice, re-rendering after a slider change starts from the same noise, so
+ * the difference heard comes from the setting.
+ */
 export function stableVoiceSeed(input: GenerateVoiceInput) {
   const identity = input.referenceAudio?.dataUrl || input.voiceIdentityKey?.trim() || input.voiceDescription?.trim() || "thalika-voice";
-  // Spoken emotion/pace prefixes are intentionally excluded from strict reference cloning.
-  // Keeping them in the seed would change takes even though they are no longer sent to the model.
-  const controls = `${input.cloneMode || "high_fidelity"}|${input.cloneStrength ?? 2}|${input.normalizeText ?? true}|${input.denoiseReference ?? false}`;
-  const digest = createHash("sha256").update(identity).update(controls).digest();
+  const digest = createHash("sha256").update(identity).digest();
   return digest.readUInt32BE(0) & 0x7fffffff;
 }
 
@@ -198,17 +208,6 @@ async function uploadReferenceAudio(
 
   const json = await readJsonResponse<unknown>(response, "Invalid response from VoxCPM2 Space.");
   return parseUploadResponse(json);
-}
-
-// VoxCPM's normalizer is Chinese-or-English only: text without a Han character goes through the
-// English normalizer, which spells every number in English - including Myanmar numerals, since
-// Python's isdigit() accepts them. It is only safe when every letter is Latin or Han. Burmese
-// numbers are spelled out by Thalika's own Burmese normalizer instead.
-export function modelTextNormalizerApplies(text: string) {
-  for (const match of text.matchAll(/\p{L}/gu)) {
-    if (!/\p{Script=Latin}|\p{Script=Han}/u.test(match[0])) return false;
-  }
-  return true;
 }
 
 // A submission (POST) enqueues remote inference and returns an event id; the result (GET)
@@ -593,7 +592,7 @@ async function generateRemote(input: GenerateVoiceInput) {
   await ensureDataDirs();
   const baseUrl = await getVoxCPM2BaseUrl();
   const isLocal = await isLocalVoxCPM2Endpoint();
-  const consistencySeed = stableVoiceSeed(input);
+  let consistencySeed = stableVoiceSeed(input);
   const productionMode = input.productionMode || "voice_over";
   const audiobookPlan: AudiobookPlan | undefined =
     productionMode === "audiobook"
@@ -663,6 +662,9 @@ async function generateRemote(input: GenerateVoiceInput) {
       productionMode,
       audiobookPlan?.narrateChapterTitles,
     );
+    // A resumed job keeps the seed it started with, whatever the seed rule is today, so the chunks
+    // rendered after the resume come from the same generation as the ones before it.
+    if (input.resume && checkpoint.consistencySeed !== undefined) consistencySeed = checkpoint.consistencySeed;
     // Rebuild the running state from the takes already on disk: their paths feed the merge, and
     // their measured stats seed the consistency check exactly as if they had just been accepted.
     for (const segment of checkpoint.segments) {

@@ -11,7 +11,7 @@ import { StudioPageShell } from "@/components/StudioPageShell";
 import { VoiceSettings, type ProviderHealth } from "@/components/VoiceSettings";
 import { NormalizationApprovalPanel } from "@/components/NormalizationApprovalPanel";
 import { analyzeReferenceAudio, convertReferenceToWav, needsWavConversion } from "@/lib/browser-reference-audio";
-import { detectScriptLanguage } from "@/lib/language-utils";
+import { detectScriptLanguage, modelTextNormalizerApplies } from "@/lib/language-utils";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { MAX_SCRIPT_CHARACTERS, REMOTE_TTS_CHUNK_POLICY } from "@/lib/script-limits";
 import { countSpeechGraphemes } from "@/lib/script-chunker";
@@ -48,10 +48,12 @@ export default function Home() {
   const [productionMode, setProductionMode] = useState<ProductionMode>("voice_over");
   const [narrateChapterTitles, setNarrateChapterTitles] = useState(true);
   const [speed, setSpeed] = useState(1);
-  const [cloneMode, setCloneMode] = useState<CloneMode>("high_fidelity");
   // VoxCPM2's cfg_value sweet spot is ~2.0; higher over-adheres to the prompt and sounds more
   // robotic/over-articulated. Default to the model-recommended value; the slider still goes to 3.0.
   const [cloneStrength, setCloneStrength] = useState(2.0);
+  // Clone mode is no longer a separate control - it only ever picked a default for Clone strength.
+  // It is still recorded (job metadata, saved profiles) as a description of the strength in use.
+  const cloneMode: CloneMode = cloneStrength >= 2.25 ? "high_fidelity" : "balanced";
   // Diffusion sampling steps (local server only): higher = better quality, slower. Model default 10.
   const [inferenceTimesteps, setInferenceTimesteps] = useState(10);
   // Clone (from a reference clip) vs Design (create a new voice from a text description, no reference).
@@ -275,7 +277,6 @@ export default function Home() {
     setReferenceText(profile?.referenceText || "");
     setReferenceQualityReport(profile?.qualityReport);
     if (profile) {
-      setCloneMode(profile.preferredCloneMode);
       setCloneStrength(profile.preferredCloneStrength);
       setDenoiseReference(profile.preferredDenoiseReference);
       setNormalizeText(profile.preferredNormalizeText);
@@ -675,8 +676,8 @@ export default function Home() {
               selectedVoiceDesignPresetId={selectedVoiceDesignPresetId}
               onVoiceDesignPresetChange={selectVoiceDesignPreset}
               speed={speed}
-              cloneMode={cloneMode}
               cloneStrength={cloneStrength}
+              modelNormalizerApplies={modelTextNormalizerApplies(script)}
               inferenceTimesteps={inferenceTimesteps}
               onInferenceTimestepsChange={setInferenceTimesteps}
               denoiseReference={denoiseReference}
@@ -690,7 +691,6 @@ export default function Home() {
               providerHealth={providerHealth}
               providerHealthLoading={providerHealthLoading}
               onSpeedChange={setSpeed}
-              onCloneModeChange={setCloneMode}
               onCloneStrengthChange={setCloneStrength}
               onDenoiseReferenceChange={setDenoiseReference}
               onNormalizeTextChange={setNormalizeText}

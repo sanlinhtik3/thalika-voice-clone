@@ -93,3 +93,14 @@ export function detectScriptLanguage(script: string): LanguageDetectionResult {
   }
   return result(top.code, Math.min(0.99, Math.max(0.4, top.count / supported)), top.reason);
 }
+
+// VoxCPM's normalizer is Chinese-or-English only: text without a Han character goes through the
+// English normalizer, which spells every number in English - including Myanmar numerals, since
+// Python's isdigit() accepts them. It is only safe when every letter is Latin or Han. Burmese
+// numbers are spelled out by Thalika's own Burmese normalizer instead.
+export function modelTextNormalizerApplies(text: string) {
+  for (const match of text.matchAll(/\p{L}/gu)) {
+    if (!/\p{Script=Latin}|\p{Script=Han}/u.test(match[0])) return false;
+  }
+  return true;
+}
