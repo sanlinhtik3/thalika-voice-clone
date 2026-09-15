@@ -2,6 +2,7 @@
 
 import { BookOpenText, CheckCircle2, Clock3, Download, ExternalLink, Gamepad2, Layers, Pause, Play, RefreshCw, Save, Square, Star, Trash2, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatBytes } from "@/lib/format-bytes";
 import type { AudiobookChapterMarker, ListeningReview, ProductionMode } from "@/lib/types";
 
 interface HistoryJob {
@@ -19,6 +20,7 @@ interface HistoryJob {
   progressMessage?: string;
   resumable?: { completedChunks: number; totalChunks: number } | null;
   flaggedSegments?: number;
+  storageBytes?: number;
   review?: ListeningReview;
   productionMode?: ProductionMode;
   audiobookManifestFile?: string;
@@ -30,6 +32,8 @@ interface HistoryPanelProps {
   deletingJobId?: string;
   cancellingJobId?: string;
   resumingJobId?: string;
+  selectedJobIds?: Set<string>;
+  onToggleSelected?: (job: HistoryJob) => void;
   onDelete: (job: HistoryJob) => void;
   onCancel?: (job: HistoryJob) => void;
   onResume?: (job: HistoryJob) => void;
@@ -336,7 +340,7 @@ function SegmentEditor({
   );
 }
 
-export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, resumingJobId, onDelete, onCancel, onResume, onReviewSaved }: HistoryPanelProps) {
+export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, resumingJobId, selectedJobIds, onToggleSelected, onDelete, onCancel, onResume, onReviewSaved }: HistoryPanelProps) {
   const [reviewJob, setReviewJob] = useState<HistoryJob | undefined>();
   const [review, setReview] = useState({ speakerSimilarity: 4, burmesePronunciation: 4, naturalness: 4, noise: 4, approval: "review_needed" as "approved" | "review_needed", notes: "" });
   const [reviewError, setReviewError] = useState("");
@@ -381,9 +385,24 @@ export function HistoryPanel({ jobs, deletingJobId, cancellingJobId, resumingJob
         {jobs.map((job) => (
           <article key={job.id} className="studio-nested-card-bg grid gap-4 rounded-[1.85rem] border border-white/10 p-4 lg:grid-cols-[minmax(220px,0.36fr)_minmax(0,0.64fr)] lg:items-center">
             <div className="grid gap-3">
-              <div className="min-w-0">
-                <h3 className="font-semibold text-studio-text">{job.title}</h3>
-                <p className="mt-1 text-xs text-studio-muted">{job.createdAt}</p>
+              <div className="flex min-w-0 items-start gap-3">
+                {onToggleSelected && (
+                  <input
+                    type="checkbox"
+                    checked={selectedJobIds?.has(job.id) ?? false}
+                    onChange={() => onToggleSelected(job)}
+                    disabled={job.status === "generating"}
+                    aria-label={`Select ${job.title}`}
+                    className="mt-1 h-4 w-4 shrink-0 accent-studio-accent disabled:opacity-40"
+                  />
+                )}
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-studio-text">{job.title}</h3>
+                  <p className="mt-1 text-xs text-studio-muted">
+                    {job.createdAt}
+                    {job.storageBytes ? ` · ${formatBytes(job.storageBytes)}` : ""}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap gap-2 text-xs text-studio-muted">
                 <span className="studio-soft-chip-bg rounded-full border border-white/10 px-2 py-1">{job.provider}</span>

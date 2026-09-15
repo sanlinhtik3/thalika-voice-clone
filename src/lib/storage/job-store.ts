@@ -143,14 +143,56 @@ export async function getJob(jobId: string): Promise<JobRecord | undefined> {
   }
 }
 
+/**
+ * One page of history, newest first, plus the total count.
+ *
+ * The History page used to ask for a fixed 20 and nothing more, so with 77 jobs on disk the older 57 -
+ * and their audio - could be neither seen nor deleted from the app. Sorting needs every record's
+ * createdAt, so all records are parsed (a few ms even for hundreds); only the returned page is
+ * enriched with its review.
+ */
 export async function listJobs(limit = 20) {
   const files = await readMarkdownFiles(jobsDir);
-  const jobs = files
+  const all = files
     .map(({ content }) => jobFromMarkdown(content))
     .filter((job) => job.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, limit);
-  return Promise.all(jobs.map(async (job) => ({ ...job, review: await readListeningReview(job.id) })));
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const page = await Promise.all(
+    all.slice(0, limit).map(async (job) => ({ ...job, review: await readListeningReview(job.id) })),
+  );
+  return { jobs: page, total: all.length, all };
+}
+
+async function pathBytes(target: string): Promise<number> {
+  try {
+    const stat = await fs.stat(target);
+    if (!stat.isDirectory()) return stat.size;
+    const entries = await fs.readdir(target);
+    const sizes = await Promise.all(entries.map((entry) => pathBytes(`${target}/${entry}`)));
+    return sizes.reduce((sum, size) => sum + size, 0);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Disk used by one job: its master, raw A/B copy, chapter manifest and segment/checkpoint sidecar.
+ * Every one of these is removed by deleteJob, so this is exactly what deleting the job gives back.
+ */
+export async function jobStorageBytes(job: Pick<JobRecord, "id" | "audioFile" | "rawAudioFile" | "audiobookManifestFile">) {
+  const files = [job.audioFile, job.rawAudioFile, job.audiobookManifestFile].filter(Boolean) as string[];
+  const sidecars = new Set([`${stemForJob(job.id)}.segments`]);
+  if (job.audioFile) sidecars.add(`${stemFromMasterFile(job.audioFile)}.segments`);
+  const targets: string[] = [];
+  for (const name of [...files, ...sidecars]) {
+    try {
+      targets.push(safeJoin(outputsDir, name));
+    } catch {
+      // a malformed legacy name cannot be ours to count
+    }
+  }
+  const sizes = await Promise.all(targets.map(pathBytes));
+  return sizes.reduce((sum, size) => sum + size, 0);
 }
 
 export async function deleteJob(jobId: string) {
