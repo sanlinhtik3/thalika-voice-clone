@@ -68,7 +68,7 @@ export function spellBurmeseNumber(token: string) {
 
 // A number token: optional "$", digits (ASCII or Myanmar) with optional thousands grouping and a
 // decimal part, optional "%". It must stand on its own - a digit glued to Latin letters ("4G",
-// "H2O", "iPhone15") is a name, left for the pronunciation lexicon.
+// "H2O", "iPhone15") is part of a name and is left exactly as written.
 const NUMBER_TOKEN =
   /(?<![0-9၀-၉A-Za-z])(\$\s?)?([0-9၀-၉]+(?:,[0-9၀-၉]{3})*(?:\.[0-9၀-၉]+)?)(\s?%)?(?![0-9၀-၉A-Za-z]|[.,][0-9၀-၉])/gu;
 

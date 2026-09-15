@@ -63,12 +63,6 @@ export interface ReferenceQualityReport {
   issues: string[];
 }
 
-export interface BurmeseLexiconEntry {
-  source: string;
-  spoken: string;
-  note?: string;
-}
-
 export interface BurmeseNormalizationChange {
   source: string;
   spoken: string;
@@ -79,7 +73,6 @@ export interface BurmeseNormalizationResult {
   originalScript: string;
   normalizedScript: string;
   changes: BurmeseNormalizationChange[];
-  lexiconRevision: string;
 }
 
 export interface VoiceProfileSummary {
@@ -130,7 +123,6 @@ export interface GenerateVoiceRequest {
   voiceProfileId?: string;
   referenceQualityReport?: ReferenceQualityReport;
   approvedNormalizedScript?: string;
-  lexiconRevision?: string;
   normalizationApproved?: boolean;
   productionMode?: ProductionMode;
   narrateChapterTitles?: boolean;
@@ -199,7 +191,6 @@ export interface JobRecord {
   totalChunks?: number;
   progressMessage?: string;
   voiceProfileId?: string;
-  lexiconRevision?: string;
   normalizationChanges?: number;
   referenceQualityScore?: number;
   referenceTranscriptUsed?: boolean;

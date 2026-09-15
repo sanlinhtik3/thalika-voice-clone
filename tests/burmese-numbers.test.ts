@@ -38,7 +38,7 @@ test("numbers in a Burmese sentence become Burmese words, never English", () => 
   assert.ok(!/[0-9၀-၉]/.test(text), "no digit may survive");
 });
 
-test("digits glued to Latin letters are names, left alone for the lexicon", () => {
+test("digits glued to Latin letters are names and are left as written", () => {
   const { text, replacements } = spellOutBurmeseNumbers("4G နဲ့ iPhone15 နဲ့ H2O");
   assert.equal(text, "4G နဲ့ iPhone15 နဲ့ H2O");
   assert.equal(replacements.length, 0);

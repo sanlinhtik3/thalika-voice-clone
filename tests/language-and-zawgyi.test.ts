@@ -21,9 +21,11 @@ test("a mixed document is converted line by line", () => {
 });
 
 test("the Burmese normalizer converts Zawgyi before anything else and says so", () => {
-  const result = normalizeBurmeseScript(ZAWGYI, [{ source: "ကျွန်တော်", spoken: "ကျနော်" }], "r1");
-  assert.equal(result.normalizedScript, "မင်္ဂလာပါ ကျနော် ကြိုးစားနေပါတယ်။", "lexicon must match after conversion");
+  // Zawgyi first, so the later steps (number reading) see real Unicode Burmese.
+  const result = normalizeBurmeseScript(`${ZAWGYI} ၂၀၂၄`);
+  assert.equal(result.normalizedScript, `${UNICODE} နှစ်ထောင့်နှစ်ဆယ့်လေး`);
   assert.ok(result.changes.some((change) => change.source === "Zawgyi text"));
+  assert.ok(result.changes.some((change) => change.source === "၂၀၂၄" && change.spoken === "နှစ်ထောင့်နှစ်ဆယ့်လေး"));
 });
 
 test("Burmese stays Burmese even when brand names out-count its letters", () => {

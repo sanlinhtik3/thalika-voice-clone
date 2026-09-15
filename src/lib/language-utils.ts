@@ -7,8 +7,8 @@ import type { LanguageCode, LanguageDetectionResult } from "./types";
 // The previous detector knew five scripts by raw code-point count. Russian - listed as supported -
 // was blocked for having no Cyrillic rule; so were Thai, Hindi, Arabic and the rest of the model's
 // 30 languages. And a Burmese sentence naming a few brands ("Google, Apple, Meta ... ရှယ်ယာ") was
-// out-counted by Latin letters and classified English, silently skipping the Burmese QA and the
-// pronunciation lexicon exactly where brand names needed it.
+// out-counted by Latin letters and classified English, silently skipping the Burmese QA (number
+// reading, Zawgyi conversion) for exactly those lines.
 const languageLabels: Record<LanguageCode, string> = {
   unknown: "Unknown",
   my: "Burmese / Myanmar",

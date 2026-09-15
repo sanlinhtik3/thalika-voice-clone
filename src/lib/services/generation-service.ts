@@ -8,7 +8,6 @@ import { preflightProvider } from "@/lib/provider-capabilities";
 import { getProvider } from "@/lib/providers";
 import { RemoteProviderError } from "@/lib/providers/hf-utils";
 import { createJobId, getJob, jobExists, saveJob } from "@/lib/storage/job-store";
-import { readBurmeseLexicon } from "@/lib/storage/burmese-lexicon-store";
 import { saveScript } from "@/lib/storage/script-store";
 import { getNpcVoiceAnchor } from "@/lib/storage/npc-character-store";
 import { getVoiceProfile } from "@/lib/storage/voice-profile-store";
@@ -217,11 +216,11 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
 
   let normalizationChanges = 0;
   if (isBurmeseScript) {
-    const lexicon = await readBurmeseLexicon();
-    const normalized = normalizeBurmeseScript(effectiveInput.script, lexicon.entries, lexicon.revision);
+    // The approval is valid only for the exact text that will be spoken: if the rules or the script
+    // changed since the preview, the normalized script differs and must be approved again.
+    const normalized = normalizeBurmeseScript(effectiveInput.script);
     if (
       !effectiveInput.normalizationApproved ||
-      effectiveInput.lexiconRevision !== lexicon.revision ||
       effectiveInput.approvedNormalizedScript !== normalized.normalizedScript
     ) {
       throw new RemoteProviderError("Burmese normalization approval required", {
@@ -249,7 +248,6 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
     speed: effectiveInput.speed,
     emotion: effectiveInput.emotion,
     voiceProfileId: effectiveInput.voiceProfileId,
-    lexiconRevision: effectiveInput.lexiconRevision,
     normalizationChanges,
     referenceQualityScore: effectiveInput.referenceQualityReport?.score,
     productionMode: effectiveInput.productionMode || "voice_over",

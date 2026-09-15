@@ -1,12 +1,12 @@
 "use client";
 
-import { Gauge, Plus, RefreshCw, Save, Server, Settings, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Wand2, X } from "lucide-react";
+import { Gauge, RefreshCw, Save, Server, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Wand2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { assessReferenceAudio } from "@/lib/reference-audio-quality";
 import { MAX_VOICE_DESCRIPTION_CHARACTERS } from "@/lib/script-limits";
 import { BURMESE_VOICE_DESIGN_PRESETS, getVoiceDesignPreset } from "@/lib/voice-design-presets";
 import { StatusDot, type StatusTone } from "@/components/StatusDot";
-import type { BurmeseLexiconEntry, ReferenceAudioPayload, ReferenceQualityReport, VoiceProfileSummary, VoiceProvider } from "@/lib/types";
+import type { ReferenceAudioPayload, ReferenceQualityReport, VoiceProfileSummary, VoiceProvider } from "@/lib/types";
 
 export type ProviderHealthStatus = "connected" | "timeout" | "rate_limited" | "unavailable" | "invalid_response";
 
@@ -57,7 +57,6 @@ interface VoiceSettingsProps {
   onProfileSelect: (id: string) => void;
   onProfileSave: (name: string, consent: boolean) => void;
   onProfileDelete: () => void;
-  onLexiconSaved: () => void;
   onRefreshProviderHealth?: () => void;
 }
 
@@ -125,16 +124,12 @@ export function VoiceSettings({
   onProfileSelect,
   onProfileSave,
   onProfileDelete,
-  onLexiconSaved,
   onRefreshProviderHealth
 }: VoiceSettingsProps) {
   const referenceAssessment = assessReferenceAudio(referenceAudio);
   const isCloneProvider = provider === "voxcpm2";
   const [profileName, setProfileName] = useState("");
   const [profileConsent, setProfileConsent] = useState(false);
-  const [lexiconOpen, setLexiconOpen] = useState(false);
-  const [lexiconEntries, setLexiconEntries] = useState<BurmeseLexiconEntry[]>([]);
-  const [lexiconError, setLexiconError] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [endpointSaving, setEndpointSaving] = useState(false);
   const [endpointNote, setEndpointNote] = useState("");
@@ -258,38 +253,6 @@ export function VoiceSettings({
     }
   }
 
-  useEffect(() => {
-    if (!lexiconOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setLexiconOpen(false);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [lexiconOpen]);
-
-  useEffect(() => {
-    if (!lexiconOpen) return;
-    void fetch("/api/settings/burmese-lexicon", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((data) => setLexiconEntries(data.entries || []))
-      .catch(() => setLexiconError("Could not load the Burmese lexicon."));
-  }, [lexiconOpen]);
-
-  async function saveLexicon() {
-    setLexiconError("");
-    const response = await fetch("/api/settings/burmese-lexicon", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ entries: lexiconEntries })
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      setLexiconError(data.error || "Could not save the Burmese lexicon.");
-      return;
-    }
-    setLexiconOpen(false);
-    onLexiconSaved();
-  }
 
   return (
     <section className="studio-card-bg rounded-[2.2rem] border border-white/10 p-5">
@@ -692,41 +655,6 @@ export function VoiceSettings({
 
 
       </div>
-
-      <button type="button" onClick={() => setLexiconOpen(true)} className="studio-soft-chip-bg mt-4 inline-flex items-center gap-2 rounded-full border border-white/10 px-3 py-2 text-xs font-semibold text-studio-text">
-        <Settings size={14} /> Burmese Pronunciation Lexicon
-      </button>
-
-      {lexiconOpen && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-slate-950/30 px-4 backdrop-blur-sm"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setLexiconOpen(false);
-          }}
-        >
-          <section role="dialog" aria-modal="true" aria-label="Burmese Pronunciation Lexicon" className="studio-card-bg max-h-[85vh] w-full max-w-2xl overflow-auto rounded-[2rem] border border-white/10 p-5 shadow-2xl">
-            <div className="mb-4 flex items-start justify-between gap-3">
-              <div><h2 className="text-lg font-semibold text-studio-text">Burmese Pronunciation Lexicon</h2><p className="text-sm text-studio-muted">Local replacements for names, brands, and loanwords.</p></div>
-              <button type="button" onClick={() => setLexiconOpen(false)} aria-label="Close lexicon" className="grid h-9 w-9 place-items-center rounded-xl border border-white/10 text-studio-muted"><X size={16} /></button>
-            </div>
-            <div className="grid gap-2">
-              {lexiconEntries.map((entry, index) => (
-                <div key={`${entry.source}-${index}`} className="studio-control-bg grid gap-2 rounded-2xl border border-white/10 p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                  <input value={entry.source} onChange={(event) => setLexiconEntries((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, source: event.target.value } : item))} placeholder="Source" className="rounded-xl border border-studio-border px-2 py-2 text-sm" />
-                  <input value={entry.spoken} onChange={(event) => setLexiconEntries((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, spoken: event.target.value } : item))} placeholder="Spoken form" className="rounded-xl border border-studio-border px-2 py-2 text-sm" />
-                  <input value={entry.note || ""} onChange={(event) => setLexiconEntries((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, note: event.target.value } : item))} placeholder="Note" className="rounded-xl border border-studio-border px-2 py-2 text-sm" />
-                  <button type="button" onClick={() => setLexiconEntries((items) => items.filter((_, itemIndex) => itemIndex !== index))} aria-label="Delete lexicon entry" className="grid h-9 w-9 place-items-center rounded-xl border border-red-200 text-red-600"><Trash2 size={15} /></button>
-                </div>
-              ))}
-            </div>
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-              <button type="button" onClick={() => setLexiconEntries((items) => [...items, { source: "", spoken: "", note: "" }])} className="inline-flex items-center gap-2 rounded-xl border border-studio-border px-3 py-2 text-sm font-semibold text-studio-text"><Plus size={15} /> Add Entry</button>
-              <button type="button" onClick={() => void saveLexicon()} className="inline-flex items-center gap-2 rounded-xl bg-studio-accent px-4 py-2 text-sm font-semibold text-white"><Save size={15} /> Save Lexicon</button>
-            </div>
-            {lexiconError && <p className="mt-3 text-sm text-red-600">{lexiconError}</p>}
-          </section>
-        </div>
-      )}
     </section>
   );
 }

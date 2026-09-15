@@ -13,7 +13,6 @@ export const profilesDir = path.join(dataDir, "profiles");
 export const npcVoicesDir = path.join(dataDir, "npc-voices");
 export const reviewsDir = path.join(dataDir, "reviews");
 export const memoryFile = path.join(dataDir, "memory", "MEMORY.md");
-export const burmeseLexiconFile = path.join(dataDir, "memory", "burmese-lexicon.json");
 
 export async function ensureDataDirs() {
   await Promise.all([

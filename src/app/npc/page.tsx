@@ -26,7 +26,7 @@ type LineResult = {
   progressMessage?: string;
 };
 
-type PreparedLine = Pick<BurmeseNormalizationResult, "normalizedScript" | "lexiconRevision" | "changes">;
+type PreparedLine = Pick<BurmeseNormalizationResult, "normalizedScript" | "changes">;
 
 const emotionOptions: VoiceEmotion[] = ["neutral", "calm", "energetic", "dramatic"];
 const intensityOptions: NpcActingIntensity[] = ["subtle", "natural", "strong"];
@@ -179,7 +179,6 @@ export default function NpcStudioPage() {
           voiceIdentityKey: character.id,
           normalizationApproved: isBurmese,
           approvedNormalizedScript: normalized?.normalizedScript,
-          lexiconRevision: normalized?.lexiconRevision,
           productionMode: "game_npc",
           npcCharacterId: character.id,
           npcLineId: line.id,

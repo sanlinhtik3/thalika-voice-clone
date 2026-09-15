@@ -47,7 +47,6 @@ export const generateRequestSchema = z
     voiceProfileId: z.string().regex(/^profile_[a-zA-Z0-9_-]+$/, "Invalid voice profile id").optional(),
     referenceQualityReport: referenceQualitySchema.optional(),
     approvedNormalizedScript: z.string().trim().max(MAX_SCRIPT_CHARACTERS).optional(),
-    lexiconRevision: z.string().trim().max(100).optional(),
     normalizationApproved: z.boolean().optional(),
     productionMode: z.enum(["voice_over", "audiobook", "game_npc"]).optional(),
     narrateChapterTitles: z.boolean().optional()
@@ -68,7 +67,7 @@ export const generateRequestSchema = z
     }
     // referenceText is optional metadata only: it never reaches the model (prompt-continuation
     // makes VoxCPM speak the reference), it just anchors the local pace/consistency check.
-    if (isBurmeseScript && (!value.normalizationApproved || !value.approvedNormalizedScript || !value.lexiconRevision)) {
+    if (isBurmeseScript && (!value.normalizationApproved || !value.approvedNormalizedScript)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["normalizationApproved"],

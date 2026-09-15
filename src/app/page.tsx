@@ -525,7 +525,6 @@ export default function Home() {
           voiceProfileId: voiceMode === "design" ? undefined : selectedProfileId || undefined,
           referenceQualityReport,
           approvedNormalizedScript: normalization?.normalizedScript,
-          lexiconRevision: normalization?.lexiconRevision,
           normalizationApproved,
           productionMode,
           narrateChapterTitles
@@ -699,7 +698,6 @@ export default function Home() {
               onProfileSelect={selectProfile}
               onProfileSave={(name, consent) => void saveProfile(name, consent)}
               onProfileDelete={() => void deleteProfile()}
-              onLexiconSaved={() => void refreshNormalization()}
               onRefreshProviderHealth={refreshProviderHealth}
             />
             <GenerateButton
