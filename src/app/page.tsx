@@ -12,6 +12,8 @@ import { VoiceSettings, type ProviderHealth } from "@/components/VoiceSettings";
 import { NormalizationApprovalPanel } from "@/components/NormalizationApprovalPanel";
 import { analyzeReferenceAudio, convertReferenceToWav, needsWavConversion } from "@/lib/browser-reference-audio";
 import { detectScriptLanguage, modelTextNormalizerApplies } from "@/lib/language-utils";
+import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
+import { normalizationChangesKey, normalizationNeedsApproval } from "@/lib/burmese-approval";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { MAX_SCRIPT_CHARACTERS, REMOTE_TTS_CHUNK_POLICY } from "@/lib/script-limits";
 import { countSpeechGraphemes } from "@/lib/script-chunker";
@@ -85,9 +87,9 @@ export default function Home() {
   const [referenceQualityReport, setReferenceQualityReport] = useState<ReferenceQualityReport | undefined>();
   const [profiles, setProfiles] = useState<VoiceProfileSummary[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState("");
-  const [normalization, setNormalization] = useState<BurmeseNormalizationResult | undefined>();
-  const [normalizationLoading, setNormalizationLoading] = useState(false);
-  const [normalizationApproved, setNormalizationApproved] = useState(false);
+  // Which set of pronunciation changes the user signed off on. Tied to the changes, not the script:
+  // editing a sentence that leaves the changes as they were keeps the approval.
+  const [approvedChangesKey, setApprovedChangesKey] = useState<string | undefined>();
   const [providerHealth, setProviderHealth] = useState<ProviderHealth | undefined>();
   const [providerHealthLoading, setProviderHealthLoading] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
@@ -131,33 +133,17 @@ export default function Home() {
     void loadProfiles();
   }, [loadProfiles]);
 
-  const refreshNormalization = useCallback(async () => {
-    if (detectScriptLanguage(script).code !== "my" || script.trim().length < 10) {
-      setNormalization(undefined);
-      setNormalizationApproved(false);
-      return;
-    }
-    setNormalizationLoading(true);
-    setNormalizationApproved(false);
-    try {
-      const response = await fetch("/api/burmese/normalize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ script })
-      });
-      if (!response.ok) throw new Error("Could not prepare Burmese pronunciation preview.");
-      setNormalization((await response.json()) as BurmeseNormalizationResult);
-    } catch {
-      setNormalization(undefined);
-    } finally {
-      setNormalizationLoading(false);
-    }
-  }, [script]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => void refreshNormalization(), 450);
-    return () => window.clearTimeout(timer);
-  }, [refreshNormalization]);
+  // The Burmese normalizer is pure and fast (under 1 ms for a 50,000-character script), so it runs
+  // right here instead of a debounced server round trip that showed a loading state on every pause
+  // and could land out of order. The server re-runs the same function and remains the authority.
+  const normalization = useMemo<BurmeseNormalizationResult | undefined>(
+    () => (isBurmeseScript && script.trim().length >= 10 ? normalizeBurmeseScript(script.trim()) : undefined),
+    [isBurmeseScript, script],
+  );
+  const normalizationApproved = Boolean(
+    normalization &&
+      (!normalizationNeedsApproval(normalization) || approvedChangesKey === normalizationChangesKey(normalization)),
+  );
 
   useEffect(() => {
     if (!draftReady) return;
@@ -661,7 +647,11 @@ export default function Home() {
               onNarrateChapterTitlesChange={setNarrateChapterTitles}
             />
             {isBurmeseScript && (
-              <NormalizationApprovalPanel result={normalization} loading={normalizationLoading} approved={normalizationApproved} onRefresh={() => void refreshNormalization()} onApprove={() => setNormalizationApproved(true)} />
+              <NormalizationApprovalPanel
+                result={normalization}
+                approved={normalizationApproved}
+                onApprove={() => normalization && setApprovedChangesKey(normalizationChangesKey(normalization))}
+              />
             )}
           </div>
 

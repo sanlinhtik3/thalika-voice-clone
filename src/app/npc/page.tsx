@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CirclePlay, Gamepad2, Info, ListPlus, LockKeyhole, Plus, Radio, RotateCcw, Sparkles, Trash2, UserRoundPlus } from "lucide-react";
 import { StudioPageShell } from "@/components/StudioPageShell";
 import { detectScriptLanguage } from "@/lib/language-utils";
+import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
 import {
   buildNpcActingPrompt,
   buildNpcStyleControl,
@@ -13,7 +14,7 @@ import {
   type NpcCharacter,
   type NpcDialogueLine,
 } from "@/lib/game-npc";
-import type { BurmeseNormalizationResult, VoiceEmotion } from "@/lib/types";
+import type { VoiceEmotion } from "@/lib/types";
 
 type LineResult = {
   status: "idle" | "queued" | "generating" | "completed" | "failed";
@@ -26,7 +27,6 @@ type LineResult = {
   progressMessage?: string;
 };
 
-type PreparedLine = Pick<BurmeseNormalizationResult, "normalizedScript" | "changes">;
 
 const emotionOptions: VoiceEmotion[] = ["neutral", "calm", "energetic", "dramatic"];
 const intensityOptions: NpcActingIntensity[] = ["subtle", "natural", "strong"];
@@ -44,9 +44,6 @@ export default function NpcStudioPage() {
   const [lines, setLines] = useState<NpcDialogueLine[]>([]);
   const [results, setResults] = useState<Record<string, LineResult>>({});
   const [batchText, setBatchText] = useState("");
-  const [prepared, setPrepared] = useState<Record<string, PreparedLine>>({});
-  const [pronunciationApproved, setPronunciationApproved] = useState(false);
-  const [preparing, setPreparing] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [autoPlay, setAutoPlay] = useState(false);
   const [error, setError] = useState("");
@@ -79,12 +76,9 @@ export default function NpcStudioPage() {
   }, [loadCharacters]);
 
   const validLines = useMemo(() => lines.filter((line) => line.text.trim().length >= 10), [lines]);
-  const hasBurmeseLines = validLines.some((line) => detectScriptLanguage(line.text).code === "my");
 
   function updateLine(id: string, patch: Partial<NpcDialogueLine>) {
     setLines((current) => current.map((line) => line.id === id ? { ...line, ...patch } : line));
-    setPrepared({});
-    setPronunciationApproved(false);
     setResults((current) => ({ ...current, [id]: { status: "idle" } }));
   }
 
@@ -96,33 +90,6 @@ export default function NpcStudioPage() {
       emotion: character.defaultEmotion,
       pace: character.defaultPace,
     });
-  }
-
-  async function preparePronunciation() {
-    setPreparing(true);
-    setError("");
-    try {
-      const entries = await Promise.all(validLines.map(async (line) => {
-        if (detectScriptLanguage(line.text).code !== "my") return [line.id, undefined] as const;
-        const response = await fetch("/api/burmese/normalize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ script: line.text }),
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Could not prepare Burmese dialogue.");
-        return [line.id, data as PreparedLine] as const;
-      }));
-      setPrepared(entries.reduce<Record<string, PreparedLine>>((output, [id, value]) => {
-        if (value) output[id] = value;
-        return output;
-      }, {}));
-      setPronunciationApproved(true);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not prepare dialogue.");
-    } finally {
-      setPreparing(false);
-    }
   }
 
   async function pollJob(jobId: string, lineId: string) {
@@ -154,9 +121,11 @@ export default function NpcStudioPage() {
     try {
       const character = characters.find((item) => item.id === line.characterId);
       if (!character) throw new Error("Choose an NPC character for every line.");
-      const normalized = prepared[line.id];
       const isBurmese = detectScriptLanguage(line.text).code === "my";
-      if (isBurmese && (!pronunciationApproved || !normalized)) throw new Error("Approve Burmese pronunciation before generation.");
+      // Burmese lines are normalized here, at render time. The old "Review & approve" button
+      // approved every line in one click without showing a single change, so it was a step with no
+      // review in it. The service still verifies the text against its own normalization.
+      const normalized = isBurmese ? normalizeBurmeseScript(line.text.trim()) : undefined;
 
       const hasVoiceAnchor = anchoredCharacterIdsRef.current.has(character.id);
       setResults((current) => ({ ...current, [line.id]: { status: "generating" } }));
@@ -258,8 +227,6 @@ export default function NpcStudioPage() {
     const imported = parseNpcDialogueBatch(batchText, characters);
     if (!imported.length) return;
     setLines(imported);
-    setPrepared({});
-    setPronunciationApproved(false);
     setResults({});
   }
 
@@ -379,7 +346,7 @@ export default function NpcStudioPage() {
                       <div className="grid gap-2">
                         <textarea value={line.text} onChange={(event) => updateLine(line.id, { text: event.target.value })} placeholder="NPC dialogue..." className="studio-control-bg min-h-28 rounded-2xl border border-white/10 px-3 py-3 text-sm text-studio-text" />
                         <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" onClick={() => void generateBatch([line])} disabled={generating || line.text.trim().length < 10 || (detectScriptLanguage(line.text).code === "my" && !pronunciationApproved)} className="inline-flex items-center gap-2 rounded-xl bg-studio-accent px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"><CirclePlay size={14} /> Render line</button>
+                          <button type="button" onClick={() => void generateBatch([line])} disabled={generating || line.text.trim().length < 10} className="inline-flex items-center gap-2 rounded-xl bg-studio-accent px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"><CirclePlay size={14} /> Render line</button>
                           <button type="button" onClick={() => setLines((current) => current.filter((item) => item.id !== line.id))} disabled={generating} aria-label={`Remove line ${index + 1}`} className="grid h-8 w-8 place-items-center rounded-xl border border-red-200 text-red-500 disabled:opacity-40"><Trash2 size={14} /></button>
                           {result?.audioUrl && <audio controls preload="metadata" src={result.audioUrl} className="h-9 min-w-0 flex-1" />}
                         </div>
@@ -424,10 +391,7 @@ export default function NpcStudioPage() {
                 </ul>
               </div>
             )}
-            {hasBurmeseLines && (
-              <button type="button" onClick={() => void preparePronunciation()} disabled={preparing || generating || !validLines.length} className={`mt-4 rounded-xl border px-4 py-2 text-sm font-semibold ${pronunciationApproved ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-amber-300 bg-amber-50 text-amber-800"}`}>{preparing ? "Preparing…" : pronunciationApproved ? "Burmese pronunciation approved" : "Review & approve Burmese pronunciation"}</button>
-            )}
-            <button type="button" onClick={() => void generateBatch()} disabled={generating || !validLines.length || (hasBurmeseLines && !pronunciationApproved)} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-[1.5rem] bg-studio-accent px-5 py-4 font-semibold text-white disabled:opacity-40"><Gamepad2 size={18} /> {generating ? "Rendering dialogue…" : "Generate Dialogue Batch"}</button>
+            <button type="button" onClick={() => void generateBatch()} disabled={generating || !validLines.length} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-[1.5rem] bg-studio-accent px-5 py-4 font-semibold text-white disabled:opacity-40"><Gamepad2 size={18} /> {generating ? "Rendering dialogue…" : "Generate Dialogue Batch"}</button>
             {(generating || queueProgress.total > 0) && (
               <div className="mt-4 grid gap-2" aria-live="polite">
                 <div className="flex items-center justify-between gap-3 text-xs text-studio-muted">

@@ -3,6 +3,7 @@ import { localIsoString, outputsDir, safeJoin } from "@/lib/file-utils";
 import { deleteSegmentDir, readCheckpointReference, readSegmentManifest, stemForJob, stemFromMasterFile } from "@/lib/storage/segment-store";
 import { detectScriptLanguage } from "@/lib/language-utils";
 import { normalizeBurmeseScript } from "@/lib/burmese-normalizer";
+import { burmeseApprovalSatisfied } from "@/lib/burmese-approval";
 import { toUnicodeBurmese } from "@/lib/zawgyi";
 import { preflightProvider } from "@/lib/provider-capabilities";
 import { getProvider } from "@/lib/providers";
@@ -216,19 +217,18 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
 
   let normalizationChanges = 0;
   if (isBurmeseScript) {
-    // The approval is valid only for the exact text that will be spoken: if the rules or the script
-    // changed since the preview, the normalized script differs and must be approved again.
+    // Approval is needed only when normalization changed something, and then it must cover the
+    // exact text that will be spoken: if the rules or the script changed since the preview, the
+    // normalized script differs and must be approved again.
     const normalized = normalizeBurmeseScript(effectiveInput.script);
-    if (
-      !effectiveInput.normalizationApproved ||
-      effectiveInput.approvedNormalizedScript !== normalized.normalizedScript
-    ) {
+    if (!burmeseApprovalSatisfied(normalized, effectiveInput)) {
       throw new RemoteProviderError("Burmese normalization approval required", {
         publicMessage: "Burmese pronunciation preview changed. Review and approve it before generation."
       });
     }
     normalizationChanges = normalized.changes.length;
-    effectiveInput = { ...effectiveInput, script: normalized.normalizedScript };
+    // The gate above is the authority; tell the preflight it has been satisfied.
+    effectiveInput = { ...effectiveInput, script: normalized.normalizedScript, normalizationApproved: true };
   }
 
   const preflight = preflightProvider(effectiveInput);

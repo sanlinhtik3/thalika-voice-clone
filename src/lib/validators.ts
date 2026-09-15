@@ -52,8 +52,8 @@ export const generateRequestSchema = z
     narrateChapterTitles: z.boolean().optional()
   })
   .superRefine((value, context) => {
-    // Burmese scripts get the production QA layer (normalization approval + reference-quality
-    // gate) automatically — the trigger is the detected language, not a separate provider.
+    // Burmese scripts get the reference-quality gate automatically. Pronunciation approval is checked
+    // in the generation service against the actual normalization (only needed when it changes text).
     const isBurmeseScript = detectScriptLanguage(value.script).code === "my";
 
     // Need one source of voice identity: reference audio, a saved profile, or — for Voice Design —
@@ -67,13 +67,6 @@ export const generateRequestSchema = z
     }
     // referenceText is optional metadata only: it never reaches the model (prompt-continuation
     // makes VoxCPM speak the reference), it just anchors the local pace/consistency check.
-    if (isBurmeseScript && (!value.normalizationApproved || !value.approvedNormalizedScript)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["normalizationApproved"],
-        message: "Review and approve the normalized Burmese script before generation"
-      });
-    }
     if (isBurmeseScript && value.referenceQualityReport?.status === "block") {
       context.addIssue({
         code: z.ZodIssueCode.custom,
