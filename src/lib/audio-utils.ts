@@ -1041,3 +1041,85 @@ export async function mergeWavFiles(
     throw error;
   }
 }
+
+export interface SpeechExcerpt {
+  wav: Buffer;
+  seconds: number;
+  /** "whole": already short enough; "pause": cut in a natural pause; "hard": no pause, faded cut. */
+  cut: "whole" | "pause" | "hard";
+}
+
+/**
+ * The opening stretch of a PCM24 master as a clean reference clip: leading silence dropped, and -
+ * when the speech runs longer than maxSeconds - cut in the middle of the latest pause (>= 150 ms)
+ * that falls between minSeconds and maxSeconds, so no word is cut in half. With no such pause it
+ * is cut at maxSeconds with a short fade.
+ */
+export function excerptPcm24Speech(
+  buffer: Buffer,
+  options: { maxSeconds?: number; minSeconds?: number } = {},
+): SpeechExcerpt {
+  const maxSeconds = options.maxSeconds ?? 20;
+  const minSeconds = Math.min(options.minSeconds ?? 6, maxSeconds);
+  const wav = parsePcmWavBuffer(buffer);
+  if (wav.sampleRate !== MASTER_SAMPLE_RATE || wav.channels !== 1 || wav.bitsPerSample !== 24) {
+    throw new Error("Generated WAV chunk does not match the PCM master format.");
+  }
+  const rate = wav.sampleRate;
+  const [samples] = pcmWavToChannelData(wav);
+  let peak = 0;
+  for (const value of samples) peak = Math.max(peak, Math.abs(value));
+  if (peak === 0) throw new Error("The source audio is silent.");
+
+  // 20 ms frames: voiced when their RMS clears the same relative threshold trimSilenceEdges uses.
+  const frame = Math.round(rate * 0.02);
+  const threshold = peak * SILENCE_THRESHOLD_RATIO;
+  const voiced: boolean[] = [];
+  for (let start = 0; start < samples.length; start += frame) {
+    let sum = 0;
+    const end = Math.min(samples.length, start + frame);
+    for (let index = start; index < end; index += 1) sum += samples[index] ** 2;
+    voiced.push(Math.sqrt(sum / (end - start)) > threshold);
+  }
+  const firstVoiced = voiced.indexOf(true);
+  const lastVoiced = voiced.lastIndexOf(true);
+  const guard = Math.round((rate * SILENCE_GUARD_MILLISECONDS) / 1000);
+  const begin = Math.max(0, firstVoiced * frame - guard);
+  let end = Math.min(samples.length, (lastVoiced + 1) * frame + guard);
+  let cut: SpeechExcerpt["cut"] = "whole";
+
+  if ((end - begin) / rate > maxSeconds) {
+    const minEnd = begin + minSeconds * rate;
+    const maxEnd = begin + maxSeconds * rate;
+    const minPauseFrames = Math.ceil(0.15 / 0.02);
+    let best = -1;
+    for (let index = firstVoiced, run = 0; index <= lastVoiced; index += 1) {
+      if (!voiced[index]) {
+        run += 1;
+        continue;
+      }
+      if (run >= minPauseFrames) {
+        const middle = Math.round((index - run / 2) * frame);
+        if (middle >= minEnd && middle <= maxEnd) best = middle;
+      }
+      run = 0;
+    }
+    if (best > 0) {
+      end = best;
+      cut = "pause";
+    } else {
+      end = Math.round(maxEnd);
+      cut = "hard";
+    }
+  }
+
+  const excerpt = samples.slice(begin, end);
+  // Short fades so the clip neither starts nor ends on a discontinuity.
+  const fade = Math.min(Math.round(rate * (cut === "hard" ? 0.03 : 0.005)), Math.floor(excerpt.length / 2));
+  for (let index = 0; index < fade; index += 1) {
+    const gain = index / fade;
+    excerpt[index] *= gain;
+    excerpt[excerpt.length - 1 - index] *= gain;
+  }
+  return { wav: encodePcm24Wav([excerpt], rate), seconds: excerpt.length / rate, cut };
+}

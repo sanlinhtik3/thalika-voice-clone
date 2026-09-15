@@ -3,16 +3,25 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { idStamp, localIsoString, ensureDataDirs, dataDir, npcVoicesDir, outputsDir, safeJoin } from "../file-utils";
 import { BUILTIN_NPC_CHARACTERS, type NpcCharacter } from "../game-npc";
-import { detectAudioFileFormat } from "../audio-utils";
+import { detectAudioFileFormat, excerptPcm24Speech } from "../audio-utils";
 import type { ReferenceAudioPayload } from "../types";
 import { getJob } from "./job-store";
 
 const npcCharactersFile = path.join(dataDir, "memory", "npc-characters.json");
 
+// An NPC's identity anchor is a reference clip for every later line. It used to be a straight copy
+// of the first line's whole master: however long that line ran, it became the reference - injected
+// server-side AFTER request validation, so the 50 s / 10 MB reference limits never applied - and the
+// model had to encode all of it again for every later line. It is now the line's opening stretch,
+// capped here and cut in a natural pause.
+const NPC_ANCHOR_MAX_SECONDS = 20;
+
 interface NpcVoiceAnchorRecord {
   characterId: string;
   referenceAudioFile: string;
+  /** The whole first line's transcript, for provenance; the clip may cover only its opening. */
   referenceText: string;
+  referenceSeconds?: number;
   sourceJobId: string;
   voicePromptHash: string;
   createdAt: string;
@@ -121,12 +130,17 @@ export async function getNpcVoiceAnchor(id: string): Promise<{
   if (!anchor || anchor.voicePromptHash !== voicePromptHash(character.voicePrompt)) return undefined;
   if (!await anchorAudioExists(anchor)) return undefined;
   const audio = await fs.readFile(safeJoin(npcVoicesDir, anchor.referenceAudioFile));
+  // Anchors are our own 48 kHz mono 24-bit PCM, so the duration is a function of the data size.
+  // Reported like an upload's; the length itself is guaranteed when the anchor is written (the
+  // anchor is injected after request validation, so no validator ever sees it).
+  const durationSeconds = anchor.referenceSeconds ?? Math.max(0, audio.length - 44) / (48_000 * 3);
   return {
     referenceAudio: {
       dataUrl: `data:audio/wav;base64,${audio.toString("base64")}`,
       filename: anchor.referenceAudioFile,
       mimeType: "audio/wav",
       size: audio.length,
+      durationSeconds,
     },
     referenceText: anchor.referenceText,
   };
@@ -163,11 +177,13 @@ export async function saveNpcVoiceAnchor(input: {
   if (await detectAudioFileFormat(sourceAudioPath) !== "wav") {
     throw new Error("NPC identity anchors require a real PCM WAV output.");
   }
-  await fs.copyFile(sourceAudioPath, safeJoin(npcVoicesDir, referenceAudioFile));
+  const excerpt = excerptPcm24Speech(await fs.readFile(sourceAudioPath), { maxSeconds: NPC_ANCHOR_MAX_SECONDS });
+  await fs.writeFile(safeJoin(npcVoicesDir, referenceAudioFile), excerpt.wav);
   const record: NpcVoiceAnchorRecord = {
     characterId: input.characterId,
     referenceAudioFile,
     referenceText: input.referenceText.trim(),
+    referenceSeconds: Number(excerpt.seconds.toFixed(3)),
     sourceJobId: input.sourceJobId,
     voicePromptHash: voicePromptHash(character.voicePrompt),
     createdAt: localIsoString(),
