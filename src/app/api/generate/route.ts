@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { formatValidationError, generateRequestSchema } from "@/lib/validators";
 import { RemoteProviderError } from "@/lib/providers/hf-utils";
-import { startVoiceGeneration, ProviderPreflightError } from "@/lib/services/generation-service";
+import { GenerationRequestError, startVoiceGeneration, ProviderPreflightError } from "@/lib/services/generation-service";
 
 export const runtime = "nodejs";
 
@@ -34,6 +34,10 @@ export async function POST(request: Request) {
         },
         { status: 422 }
       );
+    }
+
+    if (error instanceof GenerationRequestError) {
+      return NextResponse.json({ status: "failed", error: error.message, message: error.message }, { status: 422 });
     }
 
     const specificMessage = error instanceof RemoteProviderError ? error.publicMessage : error instanceof Error ? error.message : "Audio generation failed";

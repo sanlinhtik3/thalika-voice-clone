@@ -14,6 +14,18 @@ import { getVoiceProfile } from "@/lib/storage/voice-profile-store";
 import { isCancellation, isGenerationRunning, registerGeneration, releaseGeneration } from "./generation-control";
 import type { GenerateVoiceRequest, GenerateVoiceResult, JobRecord, ProviderPreflightResult } from "@/lib/types";
 
+/**
+ * The request itself needs fixing before it can run (an unapproved pronunciation, a blocked
+ * reference). These used to be thrown as RemoteProviderError and reached the client as HTTP 500,
+ * as if the server had failed; they are the caller's to correct, so the route answers 422.
+ */
+export class GenerationRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GenerationRequestError";
+  }
+}
+
 export class ProviderPreflightError extends Error {
   constructor(public preflight: ProviderPreflightResult) {
     super(preflight.message);
@@ -167,7 +179,14 @@ async function runGeneration({ baseJob, effectiveInput, scriptId, title, signal 
 export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise<GenerationStarted> {
   let effectiveInput = { ...input };
   if (input.voiceProfileId) {
-    const saved = await getVoiceProfile(input.voiceProfileId);
+    // A deleted or mistyped profile id is the caller's to fix. Left to itself, readFile's ENOENT
+    // reached the client as HTTP 500 with this machine's absolute data path in the message.
+    const saved = await getVoiceProfile(input.voiceProfileId).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        throw new GenerationRequestError("This saved voice profile no longer exists. Choose another profile or upload a reference clip.");
+      }
+      throw error;
+    });
     effectiveInput = {
       ...effectiveInput,
       referenceAudio: effectiveInput.referenceAudio || saved.referenceAudio,
@@ -204,9 +223,7 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
   const isBurmeseScript = detectScriptLanguage(effectiveInput.script).code === "my";
 
   if (isBurmeseScript && effectiveInput.referenceQualityReport?.status === "block") {
-    throw new RemoteProviderError("Blocked reference audio", {
-      publicMessage: "Reference audio quality is blocked. Upload a cleaner voice sample."
-    });
+    throw new GenerationRequestError("Reference audio quality is blocked. Upload a cleaner voice sample.");
   }
 
   let normalizationChanges = 0;
@@ -216,9 +233,12 @@ export async function startVoiceGeneration(input: GenerateVoiceRequest): Promise
     // normalized script differs and must be approved again.
     const normalized = normalizeBurmeseScript(effectiveInput.script);
     if (!burmeseApprovalSatisfied(normalized, effectiveInput)) {
-      throw new RemoteProviderError("Burmese normalization approval required", {
-        publicMessage: "Burmese pronunciation preview changed. Review and approve it before generation."
-      });
+      // Say which case it is: never approved, or approved text that no longer matches.
+      throw new GenerationRequestError(
+        effectiveInput.normalizationApproved
+          ? "The Burmese pronunciation changed since it was approved. Review and approve it again."
+          : "Review and approve the Burmese pronunciation before generating."
+      );
     }
     normalizationChanges = normalized.changes.length;
     // The gate above is the authority; tell the preflight it has been satisfied.
