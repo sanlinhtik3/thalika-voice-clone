@@ -11,7 +11,7 @@ interface Props {
 
 // Shows how the script will be spoken. It only asks for a decision when there is one to make:
 // a script spoken exactly as typed gets a one-line confirmation and no button. When numbers are
-// read aloud or Zawgyi is converted, the changes are listed and approved once - the approval then
+// read aloud, the changes are listed and approved once - the approval then
 // holds across edits until the set of changes itself differs.
 export function NormalizationApprovalPanel({ result, approved, onApprove }: Props) {
   if (!result) return null;
@@ -30,7 +30,7 @@ export function NormalizationApprovalPanel({ result, approved, onApprove }: Prop
       <h2 className="text-lg font-semibold text-studio-text">Burmese Pronunciation</h2>
       <p className="text-sm text-studio-muted">
         {result.changes.length} change{result.changes.length === 1 ? "" : "s"} before speaking. Numbers are read in
-        Burmese and Zawgyi is converted to Unicode.
+        Burmese.
       </p>
       <ul className="mt-3 flex flex-wrap gap-1.5">
         {result.changes.slice(0, 24).map((change) => (

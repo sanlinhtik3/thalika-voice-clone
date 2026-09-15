@@ -2,7 +2,7 @@ import type { BurmeseNormalizationResult } from "./types";
 
 // When does a Burmese script need the user's sign-off before it is spoken?
 //
-// Only when normalization actually CHANGED something (a number read aloud, Zawgyi converted): then
+// Only when normalization actually CHANGED something (a number read aloud): then
 // the user should see those changes once. A script that is spoken exactly as typed has nothing to
 // review, yet it used to demand an "Approve" click on every generation - and every edit, even one
 // that left the changes untouched, threw the approval away and demanded another.
