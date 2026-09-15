@@ -74,3 +74,16 @@ export async function readEngineLog(logPath: string) {
     return { recent: "", ageMs: Number.POSITIVE_INFINITY };
   }
 }
+
+/**
+ * True when the engine's most recent run ended by idle auto-stop (server.py frees the ~9 GB model
+ * after VOXCPM_IDLE_MINUTES without generation). Lets the studio say "stopped to save memory"
+ * instead of a bare "stopped" that looks like a crash.
+ */
+export function stoppedForIdle(content: string) {
+  const lines = logLines(content);
+  // server.py prints this itself on every start, on every platform (Windows skips the bash launcher).
+  const lastStart = lines.map((line) => line.includes("[thalika-local] loading VoxCPM2")).lastIndexOf(true);
+  const lastIdle = lines.map((line) => line.includes("[thalika-local] idle shutdown")).lastIndexOf(true);
+  return lastIdle >= 0 && lastIdle > lastStart;
+}

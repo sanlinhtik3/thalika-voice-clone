@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { latestProgressLine, meaningfulLogTail, planEngineLaunch } from "../src/lib/local-engine";
+import { latestProgressLine, meaningfulLogTail, planEngineLaunch, stoppedForIdle } from "../src/lib/local-engine";
 import { registerGeneration, releaseGeneration } from "../src/lib/services/generation-control";
 import { reconcileJob } from "../src/lib/services/generation-service";
 import { getJob, saveJob } from "../src/lib/storage/job-store";
@@ -68,4 +68,12 @@ test("an orphaned 'generating' record settles to failed; a live one is left alon
     releaseGeneration(liveId);
     for (const id of [orphanId, liveId]) await fs.rm(path.join("data", "jobs", `${id}.md`), { force: true });
   }
+});
+
+test("the studio can tell an idle auto-stop from a crash", () => {
+  const started = "[thalika-local] loading VoxCPM2 from 'openbmb/VoxCPM2' (device=auto, denoiser=False) ...\n[thalika-local] idle auto-stop after 30 min without generation.";
+  const idle = `${started}\n[thalika-local] generate seed=1 cfg=2.00 steps=10\n[thalika-local] idle shutdown: no generation for 30 min; stopping to free the model memory.`;
+  assert.equal(stoppedForIdle(idle), true);
+  assert.equal(stoppedForIdle(`${idle}\n${started}`), false, "a later restart supersedes the old idle stop");
+  assert.equal(stoppedForIdle(`${started}\nTraceback (most recent call last):\nRuntimeError: MPS backend out of memory`), false, "a crash is not an idle stop");
 });

@@ -17,6 +17,7 @@ The ~2B model is downloaded on first run and cached locally.
 
 import os
 import random
+import signal
 import sys
 import tempfile
 import threading
@@ -27,6 +28,8 @@ import soundfile as sf
 import torch
 
 from voxcpm import VoxCPM
+
+from idle_watchdog import IdleWatchdog, idle_seconds_from_env
 
 # ponytail: torch auto-picks the device (CUDA if present, else CPU; MPS support depends on the
 # voxcpm build). Add a device knob here only if CPU is too slow and MPS isn't auto-selected.
@@ -68,6 +71,27 @@ except Exception as exc:  # noqa: BLE001 - warmup is best-effort
 # VoxCPM and the process-wide RNG are shared state. Serializing local inference prevents two
 # browser jobs from changing the seed or overwriting an output while another take is running.
 INFERENCE_LOCK = threading.Lock()
+
+
+def shutdown_for_idle(idle_seconds):
+    """Release the model's memory (about 9 GB on Apple silicon) once nothing is being generated."""
+    print(
+        f"[thalika-local] idle shutdown: no generation for {idle_seconds / 60:.0f} min; "
+        "stopping to free the model memory. Press Start to load it again.",
+        flush=True,
+    )
+    # SIGTERM lets the server wind down; the timer is a hard stop in case a graceful exit hangs.
+    threading.Timer(15, lambda: os._exit(0)).start()
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+# Only generation counts as activity; the studio's health probes must not keep the model resident.
+# VOXCPM_IDLE_MINUTES (default 30) sets the quiet period; 0 keeps the engine loaded indefinitely.
+IDLE_WATCHDOG = IdleWatchdog(
+    idle_seconds_from_env(os.environ.get("VOXCPM_IDLE_MINUTES")),
+    is_busy=INFERENCE_LOCK.locked,
+    on_idle=shutdown_for_idle,
+)
 
 
 def seed_inference(seed):
@@ -150,6 +174,7 @@ def generate(
         if use_prompt_text and prompt_text and prompt_text.strip():
             kwargs["prompt_wav_path"] = ref_path
             kwargs["prompt_text"] = prompt_text.strip()
+    IDLE_WATCHDOG.touch()
     with INFERENCE_LOCK:
         stable_seed = seed_inference(consistency_seed)
         print(
@@ -157,6 +182,7 @@ def generate(
             flush=True,
         )
         wav = model.generate(**kwargs)
+    IDLE_WATCHDOG.touch()
 
     # A unique file avoids cross-job collisions in Gradio's output cache. The Next.js pipeline
     # immediately downloads and converts it to the 48kHz mono 24-bit PCM master format.
@@ -198,4 +224,8 @@ if __name__ == "__main__":
     # The Next.js app is the only client and runs on this machine. Set VOXCPM_HOST=0.0.0.0 only on a
     # trusted, isolated network.
     host = os.environ.get("VOXCPM_HOST", "127.0.0.1")
+    if IDLE_WATCHDOG.start():
+        print(f"[thalika-local] idle auto-stop after {IDLE_WATCHDOG.idle_seconds / 60:.0f} min without generation.", flush=True)
+    else:
+        print("[thalika-local] idle auto-stop disabled (VOXCPM_IDLE_MINUTES=0).", flush=True)
     demo.launch(server_name=host, server_port=port)

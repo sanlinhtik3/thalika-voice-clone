@@ -141,6 +141,7 @@ export function VoiceSettings({
     progress?: string;
     logAgeMs?: number | null;
     setupHint?: string;
+    stoppedForIdle?: boolean;
   }>({ configured: false, running: false, reachable: false });
   const [startupLog, setStartupLog] = useState("");
 
@@ -345,11 +346,17 @@ export function VoiceSettings({
                       }
                       pulse={!localStatus.reachable && localStatus.running}
                     />
-                    Local server: {localStatus.reachable ? "running" : localStatus.running ? "starting…" : "stopped"}
+                    Local server: {localStatus.reachable ? "running" : localStatus.running ? "starting…" : localStatus.stoppedForIdle ? "stopped (idle)" : "stopped"}
                   </span>
                   <button type="button" disabled={endpointSaving || localStatus.reachable || localStatus.running} onClick={() => void startLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Start</button>
                   <button type="button" disabled={endpointSaving || !(localStatus.running || localStatus.reachable)} onClick={() => void stopLocal()} className="studio-soft-chip-bg rounded-full border border-white/10 px-3 py-1 text-xs font-semibold text-studio-text disabled:opacity-45">Stop</button>
                 </div>
+              )}
+              {localStatus.stoppedForIdle && !localStatus.running && !localStatus.reachable && (
+                <p className="text-xs leading-5 text-studio-muted">
+                  Stopped automatically after a while without generating, to give its ~9 GB of memory back to
+                  this computer. Press Start to load it again (about 20 seconds).
+                </p>
               )}
               {localStatus.running && !localStatus.reachable && localStatus.progress && (
                 <p className="truncate text-[11px] leading-4 text-studio-muted" title={localStatus.progress}>

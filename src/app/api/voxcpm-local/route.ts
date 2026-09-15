@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir, ensureDataDirs, logsDir } from "@/lib/file-utils";
 import { rotateIfLarge } from "@/lib/storage/log-rotation";
-import { latestProgressLine, meaningfulLogTail, planEngineLaunch, readEngineLog } from "@/lib/local-engine";
+import { latestProgressLine, meaningfulLogTail, planEngineLaunch, readEngineLog, stoppedForIdle } from "@/lib/local-engine";
 
 export const runtime = "nodejs";
 
@@ -84,6 +84,8 @@ export async function GET() {
     // and only gives up when the log has gone quiet - a stall - not after a fixed timer.
     progress: running && !isReachable ? latestProgressLine(log.recent) : "",
     logAgeMs: Number.isFinite(log.ageMs) ? Math.round(log.ageMs) : null,
+    // The engine stops itself after a quiet period to free the model's memory; say so.
+    stoppedForIdle: !running && !isReachable && stoppedForIdle(log.recent),
     // Surfaced by the UI when a start attempt never becomes reachable, so a failing launcher
     // explains itself instead of pulsing "starting..." forever.
     logTail: running || isReachable ? "" : meaningfulLogTail(log.recent, 8)
